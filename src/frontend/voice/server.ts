@@ -1,4 +1,5 @@
 import type { Lang } from '../i18n';
+import { sameOrigin } from '../sameOrigin';
 import type { StartOptions, VoiceEngine, VoiceModel, VoiceState } from './types';
 
 export type TtsCapability = {
@@ -13,7 +14,7 @@ let capabilityCache: Promise<TtsCapability> | null = null;
 /** GET /tts is a cheap capability probe; cache it for the session. */
 export function ttsCapability(): Promise<TtsCapability> {
   if (!capabilityCache) {
-    capabilityCache = fetch('/tts').then((r) => (r.ok ? r.json() as Promise<TtsCapability> : Promise.reject(new Error(`tts ${r.status}`))))
+    capabilityCache = fetch(sameOrigin('/tts')).then((r) => (r.ok ? r.json() as Promise<TtsCapability> : Promise.reject(new Error(`tts ${r.status}`))))
       .catch(() => ({ available: false, engine: 'none', languages: [], maxText: 0, note: 'Local TTS service unreachable.' }));
   }
   return capabilityCache;
@@ -26,7 +27,7 @@ export function resetTtsCapability(): void {
 let sttCache: Promise<{ configured: boolean; model: string }> | null = null;
 export function serverSttStatus(): Promise<{ configured: boolean; model: string }> {
   if (!sttCache) {
-    sttCache = fetch('/api/v2/voice/status')
+    sttCache = fetch(sameOrigin('/api/v2/voice/status'))
       .then((r) => (r.ok ? r.json() as Promise<{ configured: boolean; model: string }> : { configured: false, model: '' }))
       .catch(() => ({ configured: false, model: '' }));
   }
@@ -101,7 +102,7 @@ export class ServerVoice implements VoiceEngine {
         // Keep the base64 well under the Stragy 10 MB route cap.
         if (blob.size > 6 * 1024 * 1024) throw new Error('Recording too long (max ~10 s).');
         const format = /wav/i.test(recorder.mimeType) ? 'wav' : /ogg/i.test(recorder.mimeType) ? 'ogg' : 'webm';
-        const res = await fetch('/api/v2/voice/transcribe', {
+        const res = await fetch(sameOrigin('/api/v2/voice/transcribe'), {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ audio: await blobToDataUrl(blob), format }),
@@ -148,7 +149,7 @@ export class ServerVoice implements VoiceEngine {
     const spoken = text.trim().slice(0, cap.maxText || 1200);
     if (!spoken) return false;
     try {
-      const res = await fetch('/tts', {
+      const res = await fetch(sameOrigin('/tts'), {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ text: spoken, lang: lang === 'ta' ? 'ta' : 'en' }),
       });

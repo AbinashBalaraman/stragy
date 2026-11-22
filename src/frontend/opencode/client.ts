@@ -1,10 +1,22 @@
 /** Typed fetch wrapper for the OpenCode gate, reached same-origin at /opencode. */
+import { sameOrigin } from '../sameOrigin';
+
 export const BASE = '/opencode/api';
+
+/** Absolute same-origin URL for a gate path.
+ *
+ * Relative URLs break when the document itself carries basic-auth userinfo
+ * (http://user:pass@host/): Chromium rejects `fetch`/`EventSource` for them
+ * with "Request cannot be constructed from a URL that includes credentials".
+ * Resolving against `location.origin` drops the userinfo and keeps the call
+ * same-origin, so the operator-opened tab still reaches the gate.
+ */
+const url = (path: string): string => sameOrigin(`${BASE}${path}`);
 
 export type ApiError = Error & { status?: number };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetch(url(path), {
     ...init,
     headers: {
       ...(init?.body ? { 'content-type': 'application/json' } : {}),
@@ -119,10 +131,10 @@ export const opencode = {
 
 /** Open the SSE event stream. Reconnect with Last-Event-ID in events.ts. */
 export function openEventStream(lastEventId?: string): EventSource {
-  const url = `${BASE}/event`;
+  const base = url('/event');
   // EventSource cannot set the Last-Event-ID header manually; the browser
   // restores it automatically on native reconnect. We pass it as a query
   // fallback for servers that read it there.
-  const src = new EventSource(lastEventId ? `${url}?lastEventId=${encodeURIComponent(lastEventId)}` : url);
+  const src = new EventSource(lastEventId ? `${base}?lastEventId=${encodeURIComponent(lastEventId)}` : base);
   return src;
 }

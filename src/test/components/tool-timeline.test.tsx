@@ -85,4 +85,18 @@ describe('ToolTimeline (compact telemetry)', () => {
     expect(screen.getByTestId('tool-row').classList.contains('failed')).toBe(true);
     expect(screen.getByTestId('tool-summary').textContent).toBe('DATA_UNAVAILABLE');
   });
+
+  it('holds back a tool part until its name arrives, instead of painting an empty card', () => {
+    const unnamed: ToolState = { id: 't0', name: '', status: 'running' };
+    const blank: ToolState = { id: 't0b', name: '   ', status: 'running' };
+    render(<ToolTimeline tools={[unnamed, blank]} />);
+    expect(screen.queryByTestId('tool-row')).toBeNull();
+    expect(screen.queryByTestId('tool-timeline')).toBeNull();
+  });
+
+  it('renders the named rows and skips the unnamed placeholder beside them', () => {
+    const unnamed: ToolState = { id: 't0', name: '', status: 'running' };
+    render(<ToolTimeline tools={[unnamed, successTool]} />);
+    expect(screen.getAllByTestId('tool-row')).toHaveLength(1);
+  });
 });

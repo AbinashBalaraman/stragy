@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import type { ApprovalRequest } from '../opencode/sessionStore';
+import { sameOrigin } from '../sameOrigin';
 
 type Props = {
   request: ApprovalRequest;
@@ -23,7 +24,7 @@ export function ApprovalCard({ request, sessionId, resolved, onResolved }: Props
     setPhase('sending');
     setError('');
     try {
-      const res = await fetch('/api/v2/engine/approvals', {
+      const res = await fetch(sameOrigin('/api/v2/engine/approvals'), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ sessionId, approvalId: request.approvalId, decision }),

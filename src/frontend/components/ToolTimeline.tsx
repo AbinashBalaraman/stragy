@@ -82,10 +82,14 @@ function ToolRow({ tool, sessionId, resolvedApprovals, onApprovalResolved }: { t
  * click away for inspection.
  */
 export function ToolTimeline({ tools, sessionId, resolvedApprovals, onApprovalResolved }: Props) {
-  if (!tools.length) return null;
+  // Tool parts stream in a beat before their name and state land. Rendering one
+  // then paints an empty bordered row under the answer, which reads as a broken
+  // card; hold the row back until it has something to say.
+  const known = tools.filter((tool) => (tool.name ?? '').trim().length > 0);
+  if (!known.length) return null;
   return (
     <div className="tool-timeline" data-testid="tool-timeline">
-      {tools.map((tool) => (
+      {known.map((tool) => (
         <ToolRow key={tool.id} tool={tool} sessionId={sessionId} resolvedApprovals={resolvedApprovals} onApprovalResolved={onApprovalResolved} />
       ))}
     </div>
