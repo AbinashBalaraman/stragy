@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowDown, ArrowUp, Ban, Database, Download, LoaderCircle, RefreshCw, Search } from 'lucide-react';
 import { requestScan, type ResearchJobProgress, type ScanResult } from '../../client/api';
 import { STRATEGY_TEMPLATES } from '../../shared/strategy/templates';
-import { plainRule } from '../../client/plainRules';
+import { plainRule, plainRuleId } from '../../client/plainRules';
 import { UNIVERSE_OPTIONS } from '../../shared/data/symbols';
 import { useLang } from '../lang';
 import { t } from '../i18n';
@@ -65,11 +65,11 @@ function sortMatches(matches: Match[], key: SortKey, dir: 'asc' | 'desc'): Match
   });
 }
 
-function exportCsv(matches: Match[]): void {
+function exportCsv(matches: Match[], label: (rule: Match['matchedRules'][number]) => string = (r) => plainRuleId(r.rule)): void {
   const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const lines = [
     ['Ticker', 'Name', 'Sector', 'Date', 'Close (INR)', 'Change %', 'Score', 'Matched rules'].join(','),
-    ...matches.map(m => [m.ticker, m.name, m.sector, m.lastDate, m.lastClose, m.changePercent, m.score ?? '', (m.matchedRules ?? []).map(r => r.rule).join(' | ')].map(esc).join(',')),
+    ...matches.map(m => [m.ticker, m.name, m.sector, m.lastDate, m.lastClose, m.changePercent, m.score ?? '', (m.matchedRules ?? []).map(label).join(' | ')].map(esc).join(',')),
   ];
   const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a');
@@ -95,6 +95,12 @@ export function MarketScannerScreen({ cache }: Props) {
   const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'score', dir: 'desc' });
   const controller = useRef<AbortController | null>(null);
   const template = STRATEGY_TEMPLATES[templateIndex] ?? STRATEGY_TEMPLATES[0];
+  // The engine reports rule ids ("close gt ema200"); ruleIndex points back at the
+  // template node, so the table can say "Close above 200-day EMA" instead.
+  const ruleLabel = useCallback((r: Match['matchedRules'][number]) => {
+    const node = typeof r.ruleIndex === 'number' ? template.strategy.rules.entry[r.ruleIndex] : undefined;
+    return node ? plainRule(node, template.strategy.indicators) : plainRuleId(r.rule);
+  }, [template]);
 
   const run = useCallback(async () => {
     controller.current?.abort();
@@ -202,7 +208,7 @@ export function MarketScannerScreen({ cache }: Props) {
                 <span className="chip ready" data-testid="scan-matched"><span className="cdot" />{result.matched} matched</span>
                 <span className="chip" data-testid="scan-coverage"><span className="cdot" />{t(lang, 'coverage')}: {result.succeeded}/{result.requested}</span>
                 <span className={`chip ${result.mode === 'real' ? 'ready' : 'caveat'}`} data-testid="scan-mode"><span className="cdot" />{result.mode === 'real' ? t(lang, 'sourceObserved') : t(lang, 'sourceDemo')}</span>
-                {result.matches.length > 0 && <button type="button" className="btn ghost" data-testid="scan-export" onClick={() => exportCsv(rows)}><Download size={13} /> CSV</button>}
+                {result.matches.length > 0 && <button type="button" className="btn ghost" data-testid="scan-export" onClick={() => exportCsv(rows, ruleLabel)}><Download size={13} /> CSV</button>}
               </div>
             </div>
             <div className="panel-body">
@@ -238,7 +244,7 @@ export function MarketScannerScreen({ cache }: Props) {
                           <td className="tnum">{money(m.lastClose)}</td>
                           <td className={`tnum ${m.changePercent >= 0 ? 'up' : 'down'}`}>{pct(m.changePercent)}</td>
                           <td className="tnum" style={{ fontSize: 'var(--fs-xs)' }}>{day(m.lastDate)}</td>
-                          <td className="scan-rule-cell">{(m.matchedRules ?? []).map(r => r.rule).slice(0, 2).join(' · ') || '—'}</td>
+                          <td className="scan-rule-cell">{(m.matchedRules ?? []).map(ruleLabel).slice(0, 2).join(' · ') || '—'}</td>
                         </tr>
                       ))}
                     </tbody>

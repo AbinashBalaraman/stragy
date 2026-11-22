@@ -38,3 +38,42 @@ export function plainRule(rule: RuleNode, indicators: IndicatorConfig[]): string
   const lookback = rule.lookback ? ` within the last ${rule.lookback.bars} completed bars` : '';
   return `${left} ${OPERATOR_TEXT[rule.operator]} ${right}${lookback}`;
 }
+
+const OPERATOR_BY_ID: Record<string, string> = {
+  gt: 'above', lt: 'below', gte: 'at or above', lte: 'at or below',
+  eq: 'equal to', approxEq: 'approximately equal to',
+  crossesAbove: 'crosses above', crossesBelow: 'crosses below',
+};
+
+/** Readable operand for a raw engine id: "ema200" → "200-day EMA". */
+function operandById(token: string): string {
+  const fixed: Record<string, string> = {
+    close: 'Close', open: 'Open', high: 'High', low: 'Low', volume: 'Volume',
+    candleBody: 'Candle body', upperWick: 'Upper wick', lowerWick: 'Lower wick',
+  };
+  if (fixed[token]) return fixed[token];
+  if (/^-?\d+(\.\d+)?$/.test(token)) return token;
+  const ema = /^ema(\d+)$/i.exec(token);
+  if (ema) return `${ema[1]}-day EMA`;
+  const sma = /^sma(\d+)$/i.exec(token);
+  if (sma) return `${sma[1]}-day SMA`;
+  const rsi = /^rsi(\d+)$/i.exec(token);
+  if (rsi) return `${rsi[1]}-day RSI`;
+  const atr = /^atr(\d+)$/i.exec(token);
+  if (atr) return `${atr[1]}-day ATR`;
+  const volAvg = /^vol_?sma_?(\d+)$/i.exec(token);
+  if (volAvg) return `${volAvg[1]}-day average volume`;
+  if (/^stf?\d*$/i.test(token)) return 'Supertrend';
+  return token.replace(/_/g, ' ');
+}
+
+/** Plain-language rule for surfaces that only get the engine id string
+ *  ("close gt ema200" → "Close above 200-day EMA"), e.g. scan verification
+ *  rows and the CSV export. Unrecognised tokens pass through readable. */
+export function plainRuleId(rule: string): string {
+  const parts = String(rule ?? '').trim().split(/\s+/);
+  if (parts.length !== 3) return rule;
+  const [left, op, right] = parts;
+  return `${operandById(left)} ${OPERATOR_BY_ID[op] ?? op.replace(/_/g, ' ')} ${operandById(right)}`;
+}
+

@@ -31,10 +31,16 @@ const NAV: Array<{ id: Screen; icon: typeof MessageSquare; key: Key }> = [
   { id: 'scanner', icon: BarChart3, key: 'navScanner' },
 ];
 
+/** Ribbon cache line. A missing snapshot is reported as missing: "0 symbols" reads
+ *  like a healthy empty cache and hides a failed /api/v2/market/cache call. */
+export function cacheSummary(cache: CacheStats | null): string {
+  if (!cache) return 'cache unavailable';
+  return `${cache.symbols} symbols · EOD ${cache.lastDate || '—'}`;
+}
+
 export function AppShell({ screen, onNavigate, cache, mode, connected, children }: Props) {
   const lang = useLang().lang;
-  const lastEod = cache?.lastDate || '—';
-  const symbolCount = cache?.symbols ?? 0;
+  const cacheLabel = cacheSummary(cache);
 
   return (
     <div className="app" data-screen={screen}>
@@ -48,7 +54,7 @@ export function AppShell({ screen, onNavigate, cache, mode, connected, children 
         </div>
         <div className="rib-cache" aria-label="Cache coverage">
           <span className="rib-label">CACHE</span>
-          <b className="tnum">{symbolCount} symbols · EOD {lastEod}</b>
+          <b className="tnum">{cacheLabel}</b>
         </div>
         <div className="rib-engine">
           <span className={`dot ${connected ? '' : 'muted'}`} />

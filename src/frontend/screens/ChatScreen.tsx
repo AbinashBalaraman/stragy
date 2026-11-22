@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, MessageSquarePlus, Search, Square, Trash2 } from 'lucide-react';
 import { opencode, type Message, type ModelRef, type SessionInfo } from '../opencode/client';
+import { displayTitle, duplicatedTitles } from '../sessionTitle';
 import { EventBridge } from '../opencode/events';
 import { deriveMessages, sortSessions, type ViewMessage } from '../opencode/sessionStore';
 import { useLang, readSessionLang } from '../lang';
@@ -312,6 +313,9 @@ export function ChatScreen({
   };
 
   const ordered = sortSessions(sessions).filter((s) => (s.title || 'Untitled research').toLowerCase().includes(search.toLowerCase()));
+  // Repeated auto-titles get a time suffix so six "Greeting" threads stay distinguishable.
+  const duplicated = duplicatedTitles(ordered);
+  const label = (s: SessionInfo) => displayTitle(s, duplicated);
   // Live streaming overlay: SSE deltas render token-by-token; the authoritative
   // transcript replaces them as soon as it catches up.
   const shown = streaming
@@ -322,7 +326,7 @@ export function ChatScreen({
     : null;
   const sessionRow = (s: SessionInfo) => (
     <div key={s.id} className={`session-row ${s.id === session?.id ? 'active' : ''}`} data-testid="session-row" role="button" tabIndex={0} onClick={() => onOpenSession(s.id)} onKeyDown={(e) => { if (e.key === 'Enter') onOpenSession(s.id); }}>
-      <span className="session-row-title">{s.title || 'Untitled research'}</span>
+      <span className="session-row-title">{label(s)}</span>
       <span className="session-row-meta">{s.model?.id || '—'} · {s.time?.updated ? new Date(s.time.updated).toLocaleDateString('en-IN') : '—'}</span>
       <button
         type="button"
@@ -360,7 +364,7 @@ export function ChatScreen({
         <div className="session-strip" data-testid="session-strip">
           <button type="button" className="btn ghost" data-testid="new-chat-strip" onClick={onNewChat}><MessageSquarePlus size={13} /> {t(lang, 'newSession')}</button>
           {ordered.slice(0, 8).map((s) => (
-            <button key={s.id} type="button" className={`chip ${s.id === session?.id ? 'tamil' : ''}`} onClick={() => onOpenSession(s.id)}>{s.title || 'Untitled research'}</button>
+            <button key={s.id} type="button" className={`chip ${s.id === session?.id ? 'tamil' : ''}`} onClick={() => onOpenSession(s.id)}>{label(s)}</button>
           ))}
         </div>
 
