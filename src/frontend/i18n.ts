@@ -197,6 +197,14 @@ export const dict = {
   sessions: { en: 'Sessions', ta: 'அமர்வுகள்' },
   newSession: { en: 'New chat', ta: 'புதிய அரட்டை' },
   deleteSession: { en: 'Delete session', ta: 'அமர்வை நீக்கு' },
+  groupToday: { en: 'Today', ta: 'இன்று' },
+  groupYesterday: { en: 'Yesterday', ta: 'நேற்று' },
+  groupPrevious7: { en: 'Previous 7 days', ta: 'முந்தைய 7 நாட்கள்' },
+  groupEarlier: { en: 'Earlier', ta: 'முன்னதாக' },
+  footerDisclaimer: {
+    en: 'Delayed end-of-day data. Research tool — not investment advice.',
+    ta: 'தாமதமான நாள்-இறுதி தரவு. ஆராய்ச்சி கருவி — முதலீட்டு ஆலோசனை அல்ல.',
+  },
 } satisfies Record<string, Entry>;
 
 export type Key = keyof typeof dict;

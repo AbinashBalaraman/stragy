@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, MessageSquarePlus, Search, Square, Trash2 } from 'lucide-react';
 import { opencode, type Message, type ModelRef, type SessionInfo } from '../opencode/client';
 import { displayTitle, duplicatedTitles } from '../sessionTitle';
-import { formatMessageTime, formatSessionDate } from '../timeLabel';
+import { groupSessions } from '../sessionGroups';
+import { formatDaySeparator, formatMessageTime, formatSessionDate, marketDayIndex } from '../timeLabel';
 import { EventBridge } from '../opencode/events';
 import { deriveMessages, sortSessions, type ViewMessage } from '../opencode/sessionStore';
 import { useLang, readSessionLang } from '../lang';
@@ -311,6 +312,9 @@ export function ChatScreen({
   };
 
   const ordered = sortSessions(sessions).filter((s) => (s.title || 'Untitled research').toLowerCase().includes(search.toLowerCase()));
+  // Recency buckets keep the existing sort order inside each group; the
+  // mobile strip below stays flat and uses the same ordered list.
+  const groups = groupSessions(ordered, Date.now(), lang);
   // Repeated auto-titles get a time suffix so six "Greeting" threads stay distinguishable.
   const duplicated = duplicatedTitles(ordered);
   const label = (s: SessionInfo) => displayTitle(s, duplicated);
@@ -356,7 +360,12 @@ export function ChatScreen({
         </div>
         <label className="search"><Search size={13} style={{ display: 'inline', verticalAlign: 'middle', marginRight: 6 }} /><input data-testid="session-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t(lang, 'searchSessions')} /></label>
         <div className="session-list" data-testid="session-list">
-          {ordered.map(sessionRow)}
+          {groups.map((group) => (
+            <Fragment key={group.key}>
+              <div className="session-group-label" data-testid="session-group">{group.label}</div>
+              {group.sessions.map(sessionRow)}
+            </Fragment>
+          ))}
           {!ordered.length && <div className="muted" style={{ padding: 12, fontSize: 'var(--fs-xs)' }}>{t(lang, 'noSessions')}</div>}
         </div>
       </aside>
@@ -381,35 +390,45 @@ export function ChatScreen({
           <div className="col">
             {error && <div className="panel" style={{ padding: 14, marginBottom: 16, borderColor: 'var(--danger)' }}><span style={{ color: 'var(--danger)', fontSize: 'var(--fs-xs)' }}>{error}</span></div>}
 
-            {shown.map((m) => (
-              <div className={`msg ${m.role}`} key={m.id} data-testid={`message-${m.role}`}>
-                {m.role === 'user' ? (
-                  <>
-                    <div className={`ububble ${lang === 'ta' ? 'ta-text' : ''}`} lang={lang}>{m.text}</div>
-                    {m.imageUris.map((uri, i) => <ImageCard key={i} uri={uri} compact />)}
-                    {m.imageUris.length > 0 && <div className="chip tamil" style={{ marginTop: 6, marginLeft: 'auto', width: 'fit-content' }}><span className="cdot" />{t(lang, 'imageSent')}</div>}
-                    <div className="ts">{formatMessageTime(m.time)}</div>
-                  </>
-                ) : (
-                  <AnswerCard
-                    message={m}
-                    sessionId={session?.id}
-                    resolvedApprovals={resolvedApprovals}
-                    onApprovalResolved={handleApprovalResolved}
-                    onSend={(text) => { if (!busy) void send(text, []); }}
-                    onRegenerate={() => {
-                      if (busy) return;
-                      const idx = shown.findIndex(item => item.id === m.id);
-                      const previous = [...shown.slice(0, idx)].reverse().find(item => item.role === 'user');
-                      if (previous) void send(previous.text, []);
-                    }}
-                    busy={busy}
-                    lang={lang}
-                    time={formatMessageTime(m.time)}
-                  />
-                )}
-              </div>
-            ))}
+            {shown.map((m, i) => {
+              // A quiet centered marker whenever the market calendar day
+              // changes; messages without a stamp never produce a marker.
+              const day = m.time ? marketDayIndex(m.time) : null;
+              const prev = i > 0 && shown[i - 1].time ? marketDayIndex(shown[i - 1].time) : null;
+              const separator = day !== null && day !== prev ? formatDaySeparator(m.time) : '';
+              return (
+                <Fragment key={m.id}>
+                  {separator && <div className="day-sep" data-testid="day-sep"><span>{separator}</span></div>}
+                  <div className={`msg ${m.role}`} key={m.id} data-testid={`message-${m.role}`}>
+                    {m.role === 'user' ? (
+                      <>
+                        <div className={`ububble ${lang === 'ta' ? 'ta-text' : ''}`} lang={lang}>{m.text}</div>
+                        {m.imageUris.map((uri, i) => <ImageCard key={i} uri={uri} compact />)}
+                        {m.imageUris.length > 0 && <div className="chip tamil" style={{ marginTop: 6, marginLeft: 'auto', width: 'fit-content' }}><span className="cdot" />{t(lang, 'imageSent')}</div>}
+                        <div className="ts">{formatMessageTime(m.time)}</div>
+                      </>
+                    ) : (
+                      <AnswerCard
+                        message={m}
+                        sessionId={session?.id}
+                        resolvedApprovals={resolvedApprovals}
+                        onApprovalResolved={handleApprovalResolved}
+                        onSend={(text) => { if (!busy) void send(text, []); }}
+                        onRegenerate={() => {
+                          if (busy) return;
+                          const idx = shown.findIndex(item => item.id === m.id);
+                          const previous = [...shown.slice(0, idx)].reverse().find(item => item.role === 'user');
+                          if (previous) void send(previous.text, []);
+                        }}
+                        busy={busy}
+                        lang={lang}
+                        time={formatMessageTime(m.time)}
+                      />
+                    )}
+                  </div>
+                </Fragment>
+              );
+            })}
 
             {provisional && (
               <div className="msg assistant" data-testid="message-assistant-streaming">

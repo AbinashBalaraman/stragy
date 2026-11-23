@@ -72,10 +72,13 @@ export function AppShell({ screen, onNavigate, cache, mode, connected, children 
         <div className="rail-foot">
           <b>Observed, not modeled</b>
           Research only. Nothing is saved or traded without an explicit action.
+          <div className="rail-disclaimer">{t(lang, 'footerDisclaimer')}</div>
         </div>
       </nav>
 
       <main className="main">{children}</main>
+
+      <footer className="app-disclaimer" data-testid="app-disclaimer">{t(lang, 'footerDisclaimer')}</footer>
 
       <nav className="mobile-nav" aria-label="Main navigation">
         {NAV.map(({ id, icon: Icon, key }) => (
