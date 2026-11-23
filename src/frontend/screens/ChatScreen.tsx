@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, MessageSquarePlus, Search, Square, Trash2 } from 'lucide-react';
 import { opencode, type Message, type ModelRef, type SessionInfo } from '../opencode/client';
 import { displayTitle, duplicatedTitles } from '../sessionTitle';
+import { formatMessageTime, formatSessionDate } from '../timeLabel';
 import { EventBridge } from '../opencode/events';
 import { deriveMessages, sortSessions, type ViewMessage } from '../opencode/sessionStore';
 import { useLang, readSessionLang } from '../lang';
@@ -14,9 +15,6 @@ import { useVoiceController } from '../voice/useVoiceController';
 import { useLiveVoice } from '../voice/useLiveVoice';
 
 type Option = { value: string; label: string };
-
-const timeLabel = (value?: number): string =>
-  value ? new Date(value).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
 
 type Props = {
   session: SessionInfo | null;
@@ -318,16 +316,19 @@ export function ChatScreen({
   const label = (s: SessionInfo) => displayTitle(s, duplicated);
   // Live streaming overlay: SSE deltas render token-by-token; the authoritative
   // transcript replaces them as soon as it catches up.
-  const shown = streaming
+  const overlaid = streaming
     ? messages.map((m) => (m.id === streaming.id && streaming.text.length > m.text.length ? { ...m, text: streaming.text } : m))
     : messages;
+  // A tool-only assistant turn has no prose yet; rendering it paints an empty
+  // answer frame. Hide it until text or a tool row exists.
+  const shown = overlaid.filter((m) => m.role !== 'assistant' || m.text.trim() !== '' || m.tools.length > 0 || m.imageUris.length > 0);
   const provisional = streaming && busy && !messages.some((m) => m.id === streaming.id)
     ? { id: streaming.id, role: 'assistant' as const, text: streaming.text, imageUris: [] as string[], tools: [] as ViewMessage['tools'], time: Date.now() }
     : null;
   const sessionRow = (s: SessionInfo) => (
     <div key={s.id} className={`session-row ${s.id === session?.id ? 'active' : ''}`} data-testid="session-row" role="button" tabIndex={0} onClick={() => onOpenSession(s.id)} onKeyDown={(e) => { if (e.key === 'Enter') onOpenSession(s.id); }}>
       <span className="session-row-title">{label(s)}</span>
-      <span className="session-row-meta">{s.model?.id || '—'} · {s.time?.updated ? new Date(s.time.updated).toLocaleDateString('en-IN') : '—'}</span>
+      <span className="session-row-meta">{s.model?.id || '—'} · {formatSessionDate(s.time?.updated)}</span>
       <button
         type="button"
         className={`session-row-del ${armedDelete === s.id ? 'armed' : ''}`}
@@ -387,7 +388,7 @@ export function ChatScreen({
                     <div className={`ububble ${lang === 'ta' ? 'ta-text' : ''}`} lang={lang}>{m.text}</div>
                     {m.imageUris.map((uri, i) => <ImageCard key={i} uri={uri} compact />)}
                     {m.imageUris.length > 0 && <div className="chip tamil" style={{ marginTop: 6, marginLeft: 'auto', width: 'fit-content' }}><span className="cdot" />{t(lang, 'imageSent')}</div>}
-                    <div className="ts">{timeLabel(m.time)}</div>
+                    <div className="ts">{formatMessageTime(m.time)}</div>
                   </>
                 ) : (
                   <AnswerCard
@@ -404,7 +405,7 @@ export function ChatScreen({
                     }}
                     busy={busy}
                     lang={lang}
-                    time={timeLabel(m.time)}
+                    time={formatMessageTime(m.time)}
                   />
                 )}
               </div>
@@ -416,7 +417,7 @@ export function ChatScreen({
                 <Prose text={provisional.text} className={`aprose ${lang === 'ta' ? 'ta-text' : ''}`} lang={lang} testId="assistant-text" />
               </div>
             )}
-            {busy && (
+            {busy && !provisional && (
               <div className="msg assistant" data-testid="pending-indicator">
                 <div className="amark"><b>STRAGY</b><span className="ts"><span className="spinner" style={{ display: 'inline-block', verticalAlign: 'middle' }} /> {t(lang, 'thinking')}</span></div>
               </div>

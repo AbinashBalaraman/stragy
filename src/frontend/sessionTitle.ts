@@ -1,4 +1,5 @@
 import type { SessionInfo } from './opencode/client';
+import { formatMessageTime } from './timeLabel';
 
 export const baseTitle = (s: SessionInfo): string => s.title || 'Untitled research';
 
@@ -19,5 +20,5 @@ export function displayTitle(s: SessionInfo, duplicated: Set<string>): string {
   const title = baseTitle(s);
   const at = s.time?.updated;
   if (!duplicated.has(title) || !at) return title;
-  return `${title} · ${new Date(at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+  return `${title} · ${formatMessageTime(at)}`;
 }
