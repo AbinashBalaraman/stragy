@@ -1,8 +1,9 @@
 /**
  * Server-side speech-to-text (fallback for browsers without SpeechRecognition).
  *
- * The client posts a data URL of a short voice clip; we hand it to OpenRouter's
- * free omni model, which accepts wav bytes through `input_audio` content parts.
+ * The client posts a data URL of a short voice clip; we first try a local
+ * faster-whisper sidecar and fall back to OpenRouter's free omni model on any
+ * local failure. The omni model accepts wav bytes through `input_audio` parts.
  * PM live-proved this exact model/call: HTTP 200, ~1.4 s, correct transcription,
  * $0 (free tier). Browser TTS/STT stays client-side; this module is transcribe-only.
  *
@@ -24,6 +25,9 @@ export const VOICE_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 /** Decoded audio cap. Base64 inflates by ~4/3, so route JSON is allowed 10 MB. */
 export const VOICE_MAX_AUDIO_BYTES = 4 * 1024 * 1024;
 export const VOICE_DEADLINE_MS = 25_000;
+/** Local faster-whisper sidecar; failed attempts fall back to OpenRouter. */
+export const VOICE_LOCAL_ENDPOINT = process.env.VOICE_LOCAL_ENDPOINT || 'http://127.0.0.1:8766/transcribe';
+export const VOICE_LOCAL_DEADLINE_MS = 12_000;
 export const VOICE_FFMPEG_TIMEOUT_MS = 10_000;
 export const VOICE_PROMPT = 'Transcribe this audio exactly. Reply with only the transcription, no commentary.';
 export const VOICE_FORMATS = ['wav', 'webm', 'mp3', 'ogg'] as const;
@@ -60,6 +64,8 @@ export const VoiceRequestSchema = z.object({
   // enforced below so oversized clips get VOICE_TOO_LARGE, not a format error.
   audio: z.string().min(1),
   format: z.enum(VOICE_FORMATS),
+  // Optional so older clients that omit it keep working (default: 'en').
+  lang: z.enum(['en', 'ta']).optional(),
 }).strict();
 export type VoiceRequest = z.infer<typeof VoiceRequestSchema>;
 
@@ -72,6 +78,12 @@ export interface VoiceTranscription {
 export interface VoiceDeps {
   /** Provider transport seam (unit tests). Defaults to global fetch. */
   fetchImpl?: typeof fetch;
+  /** Local sidecar transport seam (unit tests). Defaults to global fetch. */
+  localFetchImpl?: typeof fetch;
+  /** Local endpoint override; defaults to VOICE_LOCAL_ENDPOINT. */
+  localEndpoint?: string;
+  /** Local deadline; defaults to VOICE_LOCAL_DEADLINE_MS. */
+  localDeadlineMs?: number;
   /** ffmpeg binary; defaults to ffmpeg on PATH. */
   ffmpegPath?: string;
   ffmpegTimeoutMs?: number;
@@ -180,6 +192,56 @@ function cleanTranscript(raw: string): string {
 }
 
 /**
+ * Best-effort local transcription. Every failure here is deliberately swallowed:
+ * the sidecar is optional, so any bad response simply falls through to OpenRouter.
+ * Never logs the audio, the body, or provider diagnostics.
+ */
+async function tryLocalTranscription(wav: Buffer, lang: 'en' | 'ta', deps: VoiceDeps, now: () => number): Promise<VoiceTranscription | undefined> {
+  const controller = new AbortController();
+  const startedAt = now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('local transcription deadline exceeded'));
+    }, deps.localDeadlineMs ?? VOICE_LOCAL_DEADLINE_MS);
+  });
+  try {
+    const fetchImpl = deps.localFetchImpl ?? fetch;
+    const call = fetchImpl(deps.localEndpoint ?? VOICE_LOCAL_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ audio: wav.toString('base64'), lang }),
+      signal: controller.signal,
+    });
+    // If the deadline wins, the losing fetch rejection must not go unhandled.
+    call.catch(() => undefined);
+    const response = await Promise.race([call, timeout]);
+    if (!response.ok) return undefined;
+    let payload: unknown;
+    try { payload = await response.json(); }
+    catch { return undefined; }
+    if (!payload || typeof payload !== 'object') return undefined;
+    const local = payload as { text?: unknown; provider?: { model?: unknown }; latencyMs?: unknown };
+    if (typeof local.text !== 'string') return undefined;
+    const text = cleanTranscript(local.text);
+    if (!text) return undefined;
+    const reportedModel = local.provider?.model;
+    const model = typeof reportedModel === 'string' && reportedModel.trim() ? reportedModel : 'faster-whisper-local';
+    const reportedLatency = local.latencyMs;
+    const latencyMs = typeof reportedLatency === 'number' && Number.isFinite(reportedLatency) && reportedLatency >= 0
+      ? reportedLatency
+      : Math.max(0, Math.round(now() - startedAt));
+    return { text, provider: { model }, latencyMs };
+  } catch {
+    // Network error, abort/timeout, bad JSON, empty transcript: all non-fatal.
+    return undefined;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
  * Transcribe a validated voice request. Throws VoiceError for every expected
  * failure; unexpected errors are surfaced as VOICE_PROVIDER_FAILED so a route
  * never leaks provider diagnostics.
@@ -200,6 +262,10 @@ export async function transcribeAudio(input: unknown, deps: VoiceDeps = {}): Pro
   const isWav = request.format === 'wav';
   const wav = isWav ? decoded : await convertToWav(decoded, request.format, deps);
   if (wav.length > VOICE_MAX_AUDIO_BYTES) throw new VoiceError('VOICE_TOO_LARGE', 413, undefined, { maxBytes: VOICE_MAX_AUDIO_BYTES, bytes: wav.length });
+
+  // Local first; any failure is swallowed and the OpenRouter path below proceeds unchanged.
+  const local = await tryLocalTranscription(wav, request.lang ?? 'en', deps, deps.now ?? Date.now);
+  if (local) return local;
 
   const fetchImpl = deps.fetchImpl ?? fetch;
   const now = deps.now ?? Date.now;

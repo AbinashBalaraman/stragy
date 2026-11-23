@@ -54,7 +54,11 @@ describe('POST /api/v2/voice/transcribe', () => {
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ text: 'Set my stop loss to five percent.', provider: { model: VOICE_MODEL } });
     expect(typeof response.body.latencyMs).toBe('number');
-    const sent = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+    // The local sidecar is probed first through the same stubbed transport; find
+    // the OpenRouter call by URL rather than assuming it is the first one.
+    const openRouterCall = (fetchMock.mock.calls as unknown as [string, RequestInit][])
+      .find(([url]) => url === 'https://openrouter.ai/api/v1/chat/completions');
+    const sent = JSON.parse(String(openRouterCall?.[1].body));
     expect(sent.messages[0].content[1].input_audio).toEqual({ data: wav.toString('base64'), format: 'wav' });
   });
 

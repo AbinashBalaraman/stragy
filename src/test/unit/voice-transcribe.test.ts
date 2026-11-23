@@ -10,7 +10,7 @@ const spawnMock = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', () => ({ spawn: spawnMock }));
 
 import {
-  decodeAudioDataUrl, transcribeAudio, VoiceError, VOICE_MAX_AUDIO_BYTES, VOICE_MODEL,
+  decodeAudioDataUrl, transcribeAudio, VoiceError, VOICE_LOCAL_ENDPOINT, VOICE_MAX_AUDIO_BYTES, VOICE_MODEL,
 } from '../../server/voice/transcribe';
 import { createVoiceRateLimiter } from '../../server/voice/rateLimit';
 
@@ -60,9 +60,13 @@ function succeedingFfmpeg(output = wavBytes()) {
 beforeEach(() => {
   spawnMock.mockReset();
   vi.stubEnv('OPENROUTER_API_KEY', KEY);
+  // No real network in unit tests: with no injected local transport the sidecar
+  // would otherwise be probed through the real global fetch.
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('local sidecar unavailable'); }));
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   for (const dir of tempRoots.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -208,6 +212,176 @@ describe('voice provider call', () => {
     const malformed = vi.fn(async () => new Response('not json', { status: 200 }));
     await expect(transcribeAudio({ audio: dataUrl(wavBytes()), format: 'wav' }, { fetchImpl: malformed as unknown as typeof fetch, apiKey: KEY }))
       .rejects.toMatchObject({ code: 'VOICE_PROVIDER_FAILED', status: 502 });
+  });
+});
+
+describe('local transcription (first, with OpenRouter fallback)', () => {
+  const wav = wavBytes(Buffer.from('local-first speech'));
+  const request = { audio: dataUrl(wav), format: 'wav' as const };
+  const openRouterOk = () => vi.fn(async () => jsonResponse({ choices: [{ message: { content: 'openrouter transcript' } }] }));
+
+  function localBody(localFetch: ReturnType<typeof vi.fn>): { audio: string; lang: string } {
+    const calls = localFetch.mock.calls as unknown as [string, RequestInit][];
+    return JSON.parse(String(calls[calls.length - 1][1].body));
+  }
+
+  it('returns the local transcript and never calls OpenRouter', async () => {
+    const wavClip = wavBytes(Buffer.from('pretend speech bytes'));
+    const localFetch = vi.fn(async () => jsonResponse({
+      text: '  "local transcript"  ',
+      provider: { model: 'faster-whisper-tiny' },
+      latencyMs: 42,
+    }));
+    const openRouterFetch = openRouterOk();
+    const result = await transcribeAudio(
+      { audio: dataUrl(wavClip), format: 'wav' },
+      { fetchImpl: openRouterFetch as unknown as typeof fetch, localFetchImpl: localFetch as unknown as typeof fetch, apiKey: KEY },
+    );
+    expect(result).toEqual({ text: 'local transcript', provider: { model: 'faster-whisper-tiny' }, latencyMs: 42 });
+    expect(openRouterFetch).not.toHaveBeenCalled();
+    expect(localFetch).toHaveBeenCalledTimes(1);
+    const [url] = localFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(VOICE_LOCAL_ENDPOINT);
+    expect(localBody(localFetch)).toEqual({ audio: wavClip.toString('base64'), lang: 'en' });
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it('uses the default local model when the sidecar does not report one', async () => {
+    const localFetch = vi.fn(async () => jsonResponse({ text: 'locally transcribed' }));
+    const openRouterFetch = openRouterOk();
+    const result = await transcribeAudio(request, {
+      fetchImpl: openRouterFetch as unknown as typeof fetch,
+      localFetchImpl: localFetch as unknown as typeof fetch,
+      apiKey: KEY,
+    });
+    expect(result.text).toBe('locally transcribed');
+    expect(result.provider).toEqual({ model: 'faster-whisper-local' });
+    expect(result.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(openRouterFetch).not.toHaveBeenCalled();
+  });
+
+  it('falls back to OpenRouter when the local endpoint returns non-200', async () => {
+    const localFetch = vi.fn(async () => jsonResponse({ error: 'busy' }, 503));
+    const openRouterFetch = openRouterOk();
+    const result = await transcribeAudio(request, {
+      fetchImpl: openRouterFetch as unknown as typeof fetch,
+      localFetchImpl: localFetch as unknown as typeof fetch,
+      apiKey: KEY,
+    });
+    expect(result.text).toBe('openrouter transcript');
+    expect(result.provider).toEqual({ model: VOICE_MODEL });
+    expect(openRouterFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to OpenRouter when the local deadline aborts the request', async () => {
+    const localFetch = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+    }));
+    const openRouterFetch = openRouterOk();
+    const result = await transcribeAudio(request, {
+      fetchImpl: openRouterFetch as unknown as typeof fetch,
+      localFetchImpl: localFetch as unknown as typeof fetch,
+      apiKey: KEY,
+      localDeadlineMs: 20,
+    });
+    expect(result.text).toBe('openrouter transcript');
+    expect(openRouterFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to OpenRouter when the local transcript is empty', async () => {
+    const localFetch = vi.fn(async () => jsonResponse({ text: '   ' }));
+    const openRouterFetch = openRouterOk();
+    const result = await transcribeAudio(request, {
+      fetchImpl: openRouterFetch as unknown as typeof fetch,
+      localFetchImpl: localFetch as unknown as typeof fetch,
+      apiKey: KEY,
+    });
+    expect(result.text).toBe('openrouter transcript');
+    expect(openRouterFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to OpenRouter when the local transport rejects', async () => {
+    const localFetch = vi.fn(async () => { throw new TypeError('fetch failed'); });
+    const openRouterFetch = openRouterOk();
+    const result = await transcribeAudio(request, {
+      fetchImpl: openRouterFetch as unknown as typeof fetch,
+      localFetchImpl: localFetch as unknown as typeof fetch,
+      apiKey: KEY,
+    });
+    expect(result.text).toBe('openrouter transcript');
+    expect(openRouterFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to OpenRouter when the local response is malformed', async () => {
+    const localFetch = vi.fn(async () => new Response('not json', { status: 200 }));
+    const openRouterFetch = openRouterOk();
+    const result = await transcribeAudio(request, {
+      fetchImpl: openRouterFetch as unknown as typeof fetch,
+      localFetchImpl: localFetch as unknown as typeof fetch,
+      apiKey: KEY,
+    });
+    expect(result.text).toBe('openrouter transcript');
+    expect(openRouterFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("defaults lang to 'en' when omitted and passes 'ta' through", async () => {
+    const localFetch = vi.fn(async () => jsonResponse({ text: 'transcript' }));
+    const openRouterFetch = openRouterOk();
+    const deps = {
+      fetchImpl: openRouterFetch as unknown as typeof fetch,
+      localFetchImpl: localFetch as unknown as typeof fetch,
+      apiKey: KEY,
+    };
+    await transcribeAudio(request, deps);
+    expect(localBody(localFetch).lang).toBe('en');
+    await transcribeAudio({ ...request, lang: 'ta' }, deps);
+    expect(localBody(localFetch).lang).toBe('ta');
+    expect(localFetch).toHaveBeenCalledTimes(2);
+    expect(openRouterFetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unsupported lang with VOICE_BAD_FORMAT before either fetch', async () => {
+    const localFetch = vi.fn(async () => jsonResponse({ text: 'unused' }));
+    const openRouterFetch = openRouterOk();
+    await expect(transcribeAudio({ ...request, lang: 'fr' }, {
+      fetchImpl: openRouterFetch as unknown as typeof fetch,
+      localFetchImpl: localFetch as unknown as typeof fetch,
+      apiKey: KEY,
+    })).rejects.toMatchObject({ code: 'VOICE_BAD_FORMAT', status: 422 });
+    expect(localFetch).not.toHaveBeenCalled();
+    expect(openRouterFetch).not.toHaveBeenCalled();
+  });
+
+  it('posts the converted 16 kHz mono wav to the local endpoint', async () => {
+    const converted = wavBytes(Buffer.from('converted speech'));
+    spawnMock.mockImplementation(succeedingFfmpeg(converted));
+    const localFetch = vi.fn(async () => jsonResponse({ text: 'converted' }));
+    const openRouterFetch = openRouterOk();
+    await transcribeAudio(
+      { audio: dataUrl(Buffer.from('webm bytes'), 'audio/webm'), format: 'webm' },
+      {
+        fetchImpl: openRouterFetch as unknown as typeof fetch,
+        localFetchImpl: localFetch as unknown as typeof fetch,
+        apiKey: KEY,
+        tempRoot: tempRoot(),
+        ffmpegPath: 'ffmpeg',
+      },
+    );
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(localBody(localFetch).audio).toBe(converted.toString('base64'));
+    expect(openRouterFetch).not.toHaveBeenCalled();
+  });
+
+  it('still reports VOICE_NOT_CONFIGURED without an OpenRouter key', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    const localFetch = vi.fn(async () => jsonResponse({ text: 'unused' }));
+    const openRouterFetch = openRouterOk();
+    await expect(transcribeAudio(request, {
+      fetchImpl: openRouterFetch as unknown as typeof fetch,
+      localFetchImpl: localFetch as unknown as typeof fetch,
+    })).rejects.toMatchObject({ code: 'VOICE_NOT_CONFIGURED', status: 503 });
+    expect(localFetch).not.toHaveBeenCalled();
+    expect(openRouterFetch).not.toHaveBeenCalled();
   });
 });
 
