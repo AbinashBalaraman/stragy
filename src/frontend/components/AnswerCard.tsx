@@ -67,6 +67,10 @@ export function AnswerCard({ message, sessionId, resolvedApprovals, onApprovalRe
   const followUps = followUpsFor(message, lang);
   const steps = message.tools.length;
   const failed = message.tools.filter(tool => tool.status === 'failed').length;
+  // A turn cut off mid-tool has no prose. Showing what ran is honest, but Copy,
+  // Regenerate and follow-ups are meaningless without an answer — and a bare
+  // card frame with those buttons reads as a broken empty message.
+  const hasAnswer = message.text.trim().length > 0 || message.imageUris.length > 0;
 
   const copy = () => {
     void navigator.clipboard?.writeText(message.text).then(() => {
@@ -90,7 +94,7 @@ export function AnswerCard({ message, sessionId, resolvedApprovals, onApprovalRe
       {message.imageUris.map((uri, i) => <ImageInline key={i} uri={uri} />)}
 
       {!!steps && (
-        <details className="research-details" data-testid="research-details">
+        <details className="research-details" data-testid="research-details" open={!hasAnswer || undefined}>
           <summary>
             <ChevronDown size={13} />
             <span>{t(lang, 'researchSteps')} · {steps} {steps === 1 ? 'step' : 'steps'}</span>
@@ -101,7 +105,7 @@ export function AnswerCard({ message, sessionId, resolvedApprovals, onApprovalRe
         </details>
       )}
 
-      {(provenance.length > 0 || !busy) && (
+      {hasAnswer && (provenance.length > 0 || !busy) && (
         <div className="answer-footer">
           {provenance.map(chip => <span className="prov-chip" key={chip} data-testid="provenance-chip">{chip}</span>)}
           <span className="answer-actions">
@@ -111,7 +115,7 @@ export function AnswerCard({ message, sessionId, resolvedApprovals, onApprovalRe
         </div>
       )}
 
-      {!busy && (
+      {hasAnswer && !busy && (
         <div className="followups" data-testid="followups">
           {followUps.map(question => <button key={question} type="button" className="followup" onClick={() => onSend(question)}>{question}</button>)}
         </div>

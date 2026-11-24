@@ -1,0 +1,61 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/react';
+import { AnswerCard } from '../../frontend/components/AnswerCard';
+import type { ViewMessage } from '../../frontend/opencode/sessionStore';
+
+afterEach(cleanup);
+
+const props = {
+  sessionId: 'ses_1',
+  resolvedApprovals: {},
+  onApprovalResolved: vi.fn(),
+  onSend: vi.fn(),
+  onRegenerate: vi.fn(),
+  busy: false,
+  lang: 'en' as const,
+};
+
+/** The shape that produced the "empty message" report: a turn cut off after a tool. */
+const toolOnly: ViewMessage = {
+  id: 'm1',
+  role: 'assistant',
+  text: '',
+  imageUris: [],
+  tools: [{ id: 't1', name: 'get_quote', status: 'success', output: { price: 1103.4 } }],
+  time: Date.now(),
+};
+
+const answered: ViewMessage = {
+  id: 'm2',
+  role: 'assistant',
+  text: 'Infosys is at ₹1,103.40, up 0.49%.',
+  imageUris: [],
+  tools: [],
+  time: Date.now(),
+};
+
+describe('AnswerCard — tool-only turn', () => {
+  it('shows the step that ran and drops answer-only actions when there is no prose', () => {
+    render(<AnswerCard message={toolOnly} time="18:57" {...props} />);
+    expect(screen.getByTestId('research-details')).toBeTruthy();
+    expect(screen.getByTestId('tool-row')).toBeTruthy();
+    expect(screen.queryByTestId('copy-answer')).toBeNull();
+    expect(screen.queryByTestId('regenerate-answer')).toBeNull();
+    expect(screen.queryByTestId('followups')).toBeNull();
+  });
+
+  it('opens the research block so the turn is not a bare frame', () => {
+    render(<AnswerCard message={toolOnly} time="18:57" {...props} />);
+    const details = screen.getByTestId('research-details') as HTMLDetailsElement;
+    expect(details.open).toBe(true);
+  });
+
+  it('keeps Copy, Regenerate and follow-ups for a real answer', () => {
+    render(<AnswerCard message={answered} time="19:03" {...props} />);
+    expect(screen.getByTestId('copy-answer')).toBeTruthy();
+    expect(screen.getByTestId('regenerate-answer')).toBeTruthy();
+    expect(screen.getByTestId('followups')).toBeTruthy();
+  });
+});
