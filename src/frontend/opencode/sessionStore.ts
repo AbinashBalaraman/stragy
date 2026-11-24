@@ -41,6 +41,13 @@ export function normalizeImageUri(uri: string, mime?: string): string {
   return `data:${mime || 'image/png'};base64,${uri}`;
 }
 
+/** Never print "[object Object]": objects become readable JSON, not a String() cast. */
+function safeText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value == null) return '';
+  try { return JSON.stringify(value, null, 2); } catch { return String(value); }
+}
+
 /** OpenCode tool parts carry results in state.content[].text, not state.output. */
 function toolOutput(st: Record<string, unknown> | undefined): unknown {
   if (!st) return undefined;
@@ -91,7 +98,7 @@ export function deriveMessages(messages: Message[]): ViewMessage[] {
               status,
               input: st?.input,
               output: toolOutput(st),
-              error: st?.error ? String(st.error) : undefined,
+              error: st?.error ? safeText(st.error) : undefined,
             });
             break;
           }
@@ -117,7 +124,24 @@ export function deriveMessages(messages: Message[]): ViewMessage[] {
       };
     });
   // OpenCode returns newest-first; the transcript is chronological.
-  return list.sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+  list.sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+  // One turn is one answer. The gate emits a separate assistant message per tool
+  // step; rendering each as its own card turned a single reply into a log of
+  // fragments with repeated clocks and action rows. Merge consecutive assistant
+  // messages, keeping the last clock (when the turn finished).
+  const merged: ViewMessage[] = [];
+  for (const m of list) {
+    const prev = merged[merged.length - 1];
+    if (m.role === 'assistant' && prev?.role === 'assistant') {
+      prev.text = [prev.text, m.text].filter((part) => part.trim()).join('\n\n');
+      prev.tools = [...prev.tools, ...m.tools];
+      prev.imageUris = [...prev.imageUris, ...m.imageUris];
+      if (m.time) prev.time = m.time;
+      continue;
+    }
+    merged.push({ ...m, tools: [...m.tools], imageUris: [...m.imageUris] });
+  }
+  return merged;
 }
 
 /** Merge an SSE tool event into an existing message list without duplicates. */

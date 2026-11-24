@@ -97,7 +97,6 @@ export function AnswerCard({ message, sessionId, resolvedApprovals, onApprovalRe
       )}
 
       <div className="answer-foot">
-        {lang === 'ta' && <span className="chip tamil"><span className="cdot" />{t(lang, 'replyInTamil')}</span>}
         {time && <span className="answer-ts" data-testid="answer-time">{time}</span>}
         {provenance.map(chip => <span className="prov-chip" key={chip} data-testid="provenance-chip">{chip}</span>)}
         {hasAnswer && (

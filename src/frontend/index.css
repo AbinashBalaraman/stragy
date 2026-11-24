@@ -325,9 +325,9 @@ select.sel { appearance: none; padding-right: 26px; cursor: pointer; }
 /* Foot of an answer: clock, provenance, and hover-only actions. */
 .answer-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 26px; margin-top: 2px; }
 .answer-ts { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
-.answer-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; opacity: 0; transition: opacity 150ms ease; }
-.msg:hover .answer-actions, .msg:focus-within .answer-actions { opacity: 1; }
-@media (hover: none) { .answer-actions { opacity: 1; } }
+.answer-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; opacity: 0; visibility: hidden; transition: opacity 150ms ease, visibility 0s linear 150ms; }
+.msg:hover .answer-actions, .msg:focus-within .answer-actions { opacity: 1; visibility: visible; transition-delay: 0s; }
+@media (hover: none) { .answer-actions { opacity: 1; visibility: visible; } }
 .aprose p { margin: 0 0 10px; }
 .aprose p:last-child { margin-bottom: 0; }
 .aprose ul, .aprose ol { margin: 8px 0 12px; padding-left: 22px; }

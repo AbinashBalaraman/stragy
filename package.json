@@ -22,7 +22,8 @@
     "test:e2e:frontend": "playwright test --config qa/pass-08/playwright.config.ts",
     "test:smoke": "node scripts/smoke.mjs",
     "build:worker": "node scripts/build-server.mjs",
-    "predev": "npm run build:worker"
+    "predev": "npm run build:worker",
+    "gate:quality": "node qa/quality-gate.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.93",
