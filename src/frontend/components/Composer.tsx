@@ -227,12 +227,12 @@ export function Composer(props: Props) {
           </select>
           <LanguageToggle value={props.lang} onChange={props.onLangChange} compact />
           {props.busy ? (
-            <button className="send" type="button" data-testid="stop-button" onClick={props.onStop}>
-              <Square fill="currentColor" /> {t(props.lang, 'stop')}
+            <button className="send" type="button" data-testid="stop-button" onClick={props.onStop} aria-label={t(props.lang, 'stop')} title={t(props.lang, 'stop')}>
+              <Square fill="currentColor" />
             </button>
           ) : (
-            <button className="send" type="button" data-testid="send-button" disabled={!text.trim() && !attachments.length} onClick={submit}>
-              <ArrowUp /> {t(props.lang, 'send')}
+            <button className="send" type="button" data-testid="send-button" aria-label={t(props.lang, 'send')} title={t(props.lang, 'send')} disabled={!text.trim() && !attachments.length} onClick={submit}>
+              <ArrowUp />
             </button>
           )}
         </div>

@@ -433,14 +433,15 @@ export function ChatScreen({
             })}
 
             {provisional && (
-              <div className="msg assistant" data-testid="message-assistant-streaming">
-                <div className="amark"><b>STRAGY</b><span className="ts">{t(lang, 'thinking')}</span></div>
+              <div className="msg assistant streaming" data-testid="message-assistant-streaming">
                 <Prose text={provisional.text} className={`aprose ${lang === 'ta' ? 'ta-text' : ''}`} lang={lang} testId="assistant-text" />
               </div>
             )}
             {busy && !provisional && (
               <div className="msg assistant" data-testid="pending-indicator">
-                <div className="amark"><b>STRAGY</b><span className="ts"><span className="spinner" style={{ display: 'inline-block', verticalAlign: 'middle' }} /> {t(lang, 'thinking')}</span></div>
+                <div className="thinking-dots" role="status" aria-label={t(lang, 'thinking')}>
+                  <span /><span /><span />
+                </div>
               </div>
             )}
             {!session && !messages.length && (
