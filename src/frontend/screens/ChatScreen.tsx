@@ -402,11 +402,13 @@ export function ChatScreen({
                   <div className={`msg ${m.role}`} key={m.id} data-testid={`message-${m.role}`}>
                     {m.role === 'user' ? (
                       <>
-                        <div className={`ububble ${lang === 'ta' ? 'ta-text' : ''}`} lang={lang}>{m.text}</div>
+                        <div className={`ububble ${lang === 'ta' ? 'ta-text' : ''}`} lang={lang}>
+                      {m.text}
+                      {formatMessageTime(m.time) && <div className="ts" data-testid="user-time">{formatMessageTime(m.time)}</div>}
+                    </div>
                         {m.imageUris.map((uri, i) => <ImageCard key={i} uri={uri} compact />)}
                         {m.imageUris.length > 0 && <div className="chip tamil" style={{ marginTop: 6, marginLeft: 'auto', width: 'fit-content' }}><span className="cdot" />{t(lang, 'imageSent')}</div>}
-                        <div className="ts">{formatMessageTime(m.time)}</div>
-                      </>
+                          </>
                     ) : (
                       <AnswerCard
                         message={m}

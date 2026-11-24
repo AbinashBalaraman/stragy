@@ -86,12 +86,13 @@ export function AnswerCard({ message, sessionId, resolvedApprovals, onApprovalRe
           <svg viewBox="0 0 24 24" fill="none"><rect x="1" y="1" width="22" height="22" rx="5" stroke="var(--accent)" strokeWidth="1.5" /><path d="M5 16.5 9.5 10l3 3.5L19 6" stroke="var(--accent)" strokeWidth="1.6" strokeLinecap="round" /></svg>
         </span>
         <b>STRAGY</b>
-        <span className="ts">{time}</span>
         {lang === 'ta' && <span className="chip tamil"><span className="cdot" />{t(lang, 'replyInTamil')}</span>}
       </div>
 
       {message.text && <Prose text={message.text} className={`aprose ${lang === 'ta' ? 'ta-text' : ''}`} lang={lang} testId="assistant-text" />}
       {message.imageUris.map((uri, i) => <ImageInline key={i} uri={uri} />)}
+      {/* Chat convention: the clock sits at the foot of the message, not in the header. */}
+      {hasAnswer && time && <div className="answer-ts" data-testid="answer-time">{time}</div>}
 
       {!!steps && (
         <details className="research-details" data-testid="research-details" open={!hasAnswer || undefined}>
@@ -104,6 +105,8 @@ export function AnswerCard({ message, sessionId, resolvedApprovals, onApprovalRe
           <ToolTimeline tools={message.tools} sessionId={sessionId} resolvedApprovals={resolvedApprovals} onApprovalResolved={onApprovalResolved} />
         </details>
       )}
+
+      {!hasAnswer && time && <div className="answer-ts" data-testid="answer-time">{time}</div>}
 
       {hasAnswer && (provenance.length > 0 || !busy) && (
         <div className="answer-footer">

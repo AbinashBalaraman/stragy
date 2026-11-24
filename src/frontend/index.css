@@ -313,6 +313,9 @@ select.sel { appearance: none; padding-right: 26px; cursor: pointer; }
 }
 .ububble.ta-text { font-size: var(--fs-prose-ta); }
 .msg.user .ts { text-align: right; font-size: var(--fs-xs); color: var(--text-3); margin-top: 6px; }
+/* Chat convention: the clock lives at the foot of the message, inside the bubble. */
+.ububble .ts { display: block; text-align: right; font-size: var(--fs-micro); color: var(--text-3); margin-top: 5px; letter-spacing: 0.02em; }
+.answer-ts { font-size: var(--fs-micro); color: var(--text-3); letter-spacing: 0.02em; margin: 2px 0 12px; }
 .amark { display: flex; align-items: center; gap: 9px; margin-bottom: 9px; }
 .amark b { font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
 .amark .ts { font-size: var(--fs-xs); color: var(--text-3); }

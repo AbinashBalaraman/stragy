@@ -58,4 +58,15 @@ describe('AnswerCard — tool-only turn', () => {
     expect(screen.getByTestId('regenerate-answer')).toBeTruthy();
     expect(screen.getByTestId('followups')).toBeTruthy();
   });
+
+  it('puts the clock at the foot of the message, not in the STRAGY header', () => {
+    render(<AnswerCard message={answered} time="19:03" {...props} />);
+    expect(screen.getByTestId('answer-time').textContent).toBe('19:03');
+    expect(document.querySelector('.amark .ts')).toBeNull();
+  });
+
+  it('still shows the clock for a tool-only turn', () => {
+    render(<AnswerCard message={toolOnly} time="18:57" {...props} />);
+    expect(screen.getByTestId('answer-time').textContent).toBe('18:57');
+  });
 });
