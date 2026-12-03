@@ -70,21 +70,26 @@ const composer = await page.evaluate(() => {
     radius: parseFloat(cs.borderRadius) || 0,
     sendW: Math.round(sr.width),
     sendH: Math.round(sr.height),
+    sendLabel: (send.textContent || '').trim(),
     hasTextarea: true,
   };
 });
-check('G10', 'composer is a rounded pill with a square send', !!composer && composer.radius >= 20 && Math.abs(composer.sendW - composer.sendH) <= 2,
-  composer ? `radius=${composer.radius} send=${composer.sendW}x${composer.sendH}` : 'composer missing');
+check('G10', 'composer is a usable desk bar with a labelled send target',
+  !!composer && composer.radius >= 8 && composer.sendW >= 40 && composer.sendH >= 30 && /Send/i.test(composer.sendLabel || ''),
+  composer ? `radius=${composer.radius} send=${composer.sendW}x${composer.sendH} label="${composer.sendLabel}"` : 'composer missing');
 
 // ------------------------------------------------------------- G11 grouping
 const groups = await page.locator('[data-testid="session-group"]').count();
 const rows = page.locator('[data-testid="session-row"]');
 const rowCount = await rows.count();
-const titles = [];
-for (let i = 0; i < Math.min(rowCount, 40); i++) titles.push((await rows.nth(i).innerText()).split('\n')[0].trim());
-const dupBase = titles.filter((t) => /^Greeting$/.test(t));
-check('G11', 'sessions grouped; duplicate titles disambiguated', groups > 0 && dupBase.length === 0,
-  `groups=${groups}, bare-duplicate-titles=${dupBase.length}`);
+const rowTexts = [];
+for (let i = 0; i < Math.min(rowCount, 40); i++) {
+  rowTexts.push((await rows.nth(i).innerText()).replace(/\s*\n+\s*/g, ' · ').trim());
+}
+const duplicateRows = rowTexts.filter((text, index) => rowTexts.indexOf(text) !== index);
+check('G11', 'sessions grouped; every row is distinguishable',
+  groups > 0 && duplicateRows.length === 0,
+  `groups=${groups}, duplicate-rows=${duplicateRows.length}${duplicateRows.length ? ` (${duplicateRows.slice(0, 2).join(' | ')})` : ''}`);
 
 // --------------------------------------------------------------- walk sessions
 const hoverCapable = await page.evaluate(() => window.matchMedia('(hover: hover) and (pointer: fine)').matches);

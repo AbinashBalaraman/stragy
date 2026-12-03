@@ -295,9 +295,17 @@ export interface MarketMoversData {
 }
 
 /**
+ * The scanner offers 10/25/50 rows. Ranked lists can carry at most this many
+ * real observations; slices beyond it would only pad the payload. The legacy
+ * 8-row callers keep their compact default.
+ */
+export const MARKET_MOVERS_ROW_LIMIT = 50;
+const DEFAULT_MOVERS_ROW_LIMIT = 8;
+
+/**
  * Calculates Market Movers, Top Gainers/Losers, Volume Shockers & Sector Heatmap with Universe support
  */
-export function calculateMarketMovers(trends: StockTrendData[], universe: string = 'ALL', requestedDate?: string, observedSessions?: ReturnType<typeof tradingSessionsFromDates>): MarketMoversData {
+export function calculateMarketMovers(trends: StockTrendData[], universe: string = 'ALL', requestedDate?: string, observedSessions?: ReturnType<typeof tradingSessionsFromDates>, rowLimit: number = DEFAULT_MOVERS_ROW_LIMIT): MarketMoversData {
   let targetPool: StockTrendData[];
 
   if (universe === 'POPULAR_INDICES') {
@@ -325,13 +333,14 @@ export function calculateMarketMovers(trends: StockTrendData[], universe: string
   const isHistorical = requestedDate ? requestedDate !== availableTradingSessions[0]?.date : false;
 
   // Top Gainers (highest % change)
-  const topGainers = [...targetPool].sort((a, b) => b.changePercent - a.changePercent).slice(0, 8);
+  const rankedRows = Number.isFinite(rowLimit) ? Math.max(0, Math.min(MARKET_MOVERS_ROW_LIMIT, Math.floor(rowLimit))) : DEFAULT_MOVERS_ROW_LIMIT;
+  const topGainers = [...targetPool].sort((a, b) => b.changePercent - a.changePercent).slice(0, rankedRows);
 
   // Top Losers (lowest % change)
-  const topLosers = [...targetPool].sort((a, b) => a.changePercent - b.changePercent).slice(0, 8);
+  const topLosers = [...targetPool].sort((a, b) => a.changePercent - b.changePercent).slice(0, rankedRows);
 
   // Volume Shockers (Volume Ratio > 1.25x of 20D average)
-  const volumeShockers = [...targetPool].sort((a, b) => b.volumeRatio - a.volumeRatio).slice(0, 8);
+  const volumeShockers = [...targetPool].sort((a, b) => b.volumeRatio - a.volumeRatio).slice(0, rankedRows);
 
   // Near 52-Week High (< 4.5% distance)
   const nearFiftyTwoWeekHigh = [...targetPool].filter(t => t.distFrom52WHigh <= 6.0).sort((a, b) => a.distFrom52WHigh - b.distFrom52WHigh);

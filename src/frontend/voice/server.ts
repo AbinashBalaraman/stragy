@@ -105,7 +105,10 @@ export class ServerVoice implements VoiceEngine {
         const res = await fetch(sameOrigin('/api/v2/voice/transcribe'), {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ audio: await blobToDataUrl(blob), format }),
+          // The language decides which local Whisper model transcribes the clip
+          // (tiny for English, small for Tamil). Omitting it made every server
+          // fallback transcribe Tamil as English.
+          body: JSON.stringify({ audio: await blobToDataUrl(blob), format, lang: opts.lang }),
         });
         if (!res.ok) throw new Error(`Transcription failed (${res.status}).`);
         const data = await res.json() as { text?: string };

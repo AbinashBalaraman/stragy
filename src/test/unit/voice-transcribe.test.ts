@@ -372,15 +372,28 @@ describe('local transcription (first, with OpenRouter fallback)', () => {
     expect(openRouterFetch).not.toHaveBeenCalled();
   });
 
-  it('still reports VOICE_NOT_CONFIGURED without an OpenRouter key', async () => {
+  it('transcribes locally when no OpenRouter key is configured', async () => {
     vi.stubEnv('OPENROUTER_API_KEY', '');
-    const localFetch = vi.fn(async () => jsonResponse({ text: 'unused' }));
+    const localFetch = vi.fn(async () => jsonResponse({ text: 'local only transcript', provider: { model: 'faster-whisper-small' } }));
+    const openRouterFetch = openRouterOk();
+    const result = await transcribeAudio(request, {
+      fetchImpl: openRouterFetch as unknown as typeof fetch,
+      localFetchImpl: localFetch as unknown as typeof fetch,
+    });
+    expect(result.text).toBe('local only transcript');
+    expect(localFetch).toHaveBeenCalledTimes(1);
+    expect(openRouterFetch).not.toHaveBeenCalled();
+  });
+
+  it('reports VOICE_NOT_CONFIGURED only after the local attempt also fails', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    const localFetch = vi.fn(async () => { throw new TypeError('fetch failed'); });
     const openRouterFetch = openRouterOk();
     await expect(transcribeAudio(request, {
       fetchImpl: openRouterFetch as unknown as typeof fetch,
       localFetchImpl: localFetch as unknown as typeof fetch,
     })).rejects.toMatchObject({ code: 'VOICE_NOT_CONFIGURED', status: 503 });
-    expect(localFetch).not.toHaveBeenCalled();
+    expect(localFetch).toHaveBeenCalledTimes(1);
     expect(openRouterFetch).not.toHaveBeenCalled();
   });
 });

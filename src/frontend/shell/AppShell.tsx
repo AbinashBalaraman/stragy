@@ -11,8 +11,12 @@ type Props = {
   screen: Screen;
   onNavigate: (screen: Screen) => void;
   cache: CacheStats | null;
+  /** False until the first cache request settles; never cry "unavailable" while loading. */
+  cacheLoaded?: boolean;
   mode: string;
   connected: boolean;
+  /** Live SSE link state; a dropped stream must not keep saying "Connected". */
+  connection?: 'connecting' | 'connected' | 'reconnecting' | 'stopped';
   children: ReactNode;
 };
 
@@ -33,14 +37,18 @@ const NAV: Array<{ id: Screen; icon: typeof MessageSquare; key: Key }> = [
 
 /** Ribbon cache line. A missing snapshot is reported as missing: "0 symbols" reads
  *  like a healthy empty cache and hides a failed /api/v2/market/cache call. */
-export function cacheSummary(cache: CacheStats | null): string {
-  if (!cache) return 'cache unavailable';
+export function cacheSummary(cache: CacheStats | null, loaded = true): string {
+  if (!cache) return loaded ? 'cache unavailable' : 'loading cache…';
   return `${cache.symbols} symbols · EOD ${cache.lastDate || '—'}`;
 }
 
-export function AppShell({ screen, onNavigate, cache, mode, connected, children }: Props) {
+export function AppShell({ screen, onNavigate, cache, cacheLoaded = true, mode, connected, connection, children }: Props) {
   const lang = useLang().lang;
-  const cacheLabel = cacheSummary(cache);
+  const cacheLabel = cacheSummary(cache, cacheLoaded);
+  const link = connection === 'reconnecting' ? t(lang, 'reconnecting')
+    : connected || connection === 'connected' ? t(lang, 'connected')
+      : t(lang, 'connecting');
+  const linkDown = connection === 'reconnecting' || connection === 'stopped';
 
   return (
     <div className="app" data-screen={screen}>
@@ -52,13 +60,17 @@ export function AppShell({ screen, onNavigate, cache, mode, connected, children 
             <div className="brand-sub">{t(lang, 'brandSub')}</div>
           </div>
         </div>
-        <div className="rib-cache" aria-label="Cache coverage">
+        <div className="rib-cache" aria-label={`Cache coverage: ${cacheLabel}`}>
           <span className="rib-label">CACHE</span>
-          <b className="tnum">{cacheLabel}</b>
+          <b className="tnum">
+            {cache
+              ? <><span className="cache-count">{cache.symbols} symbols · </span>EOD {cache.lastDate || '—'}</>
+              : cacheLabel}
+          </b>
         </div>
-        <div className="rib-engine">
-          <span className={`dot ${connected ? '' : 'muted'}`} />
-          <span>{connected ? t(lang, 'connected') : t(lang, 'connecting')} · <b>{mode === 'real' ? t(lang, 'modeReal') : t(lang, 'modeDemo')}</b></span>
+        <div className={`rib-engine${linkDown ? ' is-reconnecting' : ''}`}>
+          <span className={`dot ${linkDown || !connected ? 'muted' : ''}`} />
+          <span><span className="eng-connected">{link} · </span><b>{mode === 'real' ? t(lang, 'modeReal') : t(lang, 'modeDemo')}</b></span>
         </div>
       </header>
 

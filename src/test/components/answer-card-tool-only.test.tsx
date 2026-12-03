@@ -70,3 +70,22 @@ describe('AnswerCard — tool-only turn', () => {
     expect(screen.getByTestId('answer-time').textContent).toBe('18:57');
   });
 });
+
+describe('AnswerCard — streaming shape reserves the finished layout', () => {
+  it('renders the clock, an empty foot and inert follow-ups so the swap is height-neutral', () => {
+    render(<AnswerCard message={answered} time="19:03" streaming {...props} busy />);
+    // The clock is present while streaming (not only after the turn settles).
+    expect(screen.getByTestId('answer-time').textContent).toBe('19:03');
+    // The foot and follow-up rows are reserved up front; the follow-ups are
+    // hidden and inert until the turn settles, so nothing moves on handoff.
+    const foot = document.querySelector('.answer-foot');
+    expect(foot).toBeTruthy();
+    expect(foot?.getAttribute('aria-hidden')).toBe('true');
+    const followups = screen.getByTestId('followups');
+    expect(followups.getAttribute('aria-hidden')).toBe('true');
+    expect(followups.style.visibility).toBe('hidden');
+    // No hover actions leak into the streaming row.
+    expect(screen.queryByTestId('copy-answer')).toBeNull();
+    expect(screen.queryByTestId('regenerate-answer')).toBeNull();
+  });
+});

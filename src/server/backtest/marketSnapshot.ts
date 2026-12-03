@@ -1,7 +1,7 @@
 import type { StockTrendData, MarketMoversData } from '../../shared/strategy/types';
 import { UNIVERSE_OPTIONS, type MarketUniverseType } from '../data/symbols';
 import { loadMarketSeries, MarketDataError, type DataMode } from '../data/marketSeries';
-import { calculateStockTrends, calculateMarketMovers } from '../data/smartApi';
+import { calculateStockTrends, calculateMarketMovers, MARKET_MOVERS_ROW_LIMIT } from '../data/smartApi';
 import { resolveObservedUniverse, configuredUniversePool, forEachMarketSymbol, BUNDLED_UNIVERSE_CAP, type ObservedUniverse } from '../data/observedUniverse';
 import { tradingSessionsFromDates } from '../data/realMarketData';
 
@@ -92,7 +92,7 @@ export async function buildMarketSnapshot(universe: string, date?: string, mode:
       result.recommendations = result.membership?.recommendations ?? unavailableRecommendations();
       result.warnings = [...(result.warnings ?? []), result.statusReason];
     }
-    result.movers = calculateMarketMovers(result.trends, universe, result.trends[0]?.date ?? date, tradingSessionsFromDates([...observedDates], mode));
+    result.movers = calculateMarketMovers(result.trends, universe, result.trends[0]?.date ?? date, tradingSessionsFromDates([...observedDates], mode), MARKET_MOVERS_ROW_LIMIT);
   };
   const observedDates = new Set<string>();
   if (!symbols.length) {

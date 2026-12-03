@@ -19,6 +19,12 @@ const shortName = (value: string): string => {
   return parts[parts.length - 1] || value;
 };
 
+/** A handful of catalog ids read badly when only the last segment is shown. */
+const modelLabel = (value: string): string => {
+  if (value === 'openrouter/openrouter/free') return 'Free router';
+  return shortName(value);
+};
+
 function groupOptions(options: Option[]): Group[] {
   const byProvider = new Map<string, Option[]>();
   for (const option of options) {
@@ -117,7 +123,7 @@ export function ModelPicker({ options, value, onChange }: Props) {
         title={value || 'Choose model'}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="model-picker-name">{value ? shortName(value) : 'model'}</span>
+        <span className="model-picker-name">{value ? modelLabel(value) : 'model'}</span>
         <ChevronDown size={12} />
       </button>
       {open && (
@@ -152,7 +158,7 @@ export function ModelPicker({ options, value, onChange }: Props) {
                       onMouseEnter={() => setActive(idx)}
                       onClick={() => choose(item.value)}
                     >
-                      <span className="model-option-name">{shortName(item.value)}</span>
+                      <span className="model-option-name">{modelLabel(item.value)}</span>
                       {isFree(item.value) && <span className="model-free">free</span>}
                     </button>
                   );

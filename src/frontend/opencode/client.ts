@@ -41,6 +41,8 @@ export type SessionInfo = {
   model?: ModelRef;
   time?: { created: number; updated: number; idle?: number };
   location?: { directory: string };
+  /** Latest turn outcome, used to mark a thread that needs attention. */
+  outcome?: 'succeeded' | 'failed' | 'interrupted' | string;
 };
 
 export type ToolPart = {
@@ -68,6 +70,9 @@ export type Message = {
   content?: MessagePart[];
   time?: { created: number };
   metadata?: { displayText?: string };
+  /** Idle rows carry the turn outcome and a typed provider/tool failure. */
+  outcome?: 'succeeded' | 'failed' | 'interrupted' | string;
+  error?: { type?: string; message?: string } | string;
 };
 
 export type VoiceModelInfo = { model: string; provider: string; transports: string[]; available: boolean };

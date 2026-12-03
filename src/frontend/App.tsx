@@ -16,11 +16,13 @@ function AppInner() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [activeSession, setActiveSession] = useState<SessionInfo | null>(null);
   const [cache, setCache] = useState<CacheStats | null>(null);
+  const [cacheLoaded, setCacheLoaded] = useState(false);
   const [health, setHealth] = useState<Health | null>(null);
   const [models, setModels] = useState<Option[]>([{ value: DEFAULT_MODEL, label: DEFAULT_MODEL }]);
   const [agents, setAgents] = useState<Option[]>([{ value: 'stragy', label: 'stragy' }]);
   const [commands, setCommands] = useState<Option[]>([]);
   const [connected, setConnected] = useState(false);
+  const [connection, setConnection] = useState<'connecting' | 'connected' | 'reconnecting' | 'stopped'>('connecting');
   const [events] = useState(() => new EventBridge());
   const [toast, setToast] = useState('');
 
@@ -37,14 +39,15 @@ function AppInner() {
 
   useEffect(() => {
     events.start();
-    return () => events.stop();
+    const unsubscribe = events.onStatus(setConnection);
+    return () => { unsubscribe(); events.stop(); };
   }, [events]);
 
   useEffect(() => {
     opencode.info().then(() => setConnected(true)).catch(() => setConnected(false));
     void loadSessions();
     Promise.all([
-      stragy.cache().then(setCache).catch(() => {}),
+      stragy.cache().then(setCache).catch(() => {}).finally(() => setCacheLoaded(true)),
       stragy.health().then(setHealth).catch(() => {}),
     ]);
     opencode.listModels().then((m) => {
@@ -83,7 +86,7 @@ function AppInner() {
 
   return (
     <>
-      <AppShell screen={screen} onNavigate={setScreen} cache={cache} mode={health?.mode || 'real'} connected={connected}>
+      <AppShell screen={screen} onNavigate={setScreen} cache={cache} cacheLoaded={cacheLoaded} mode={health?.mode || 'real'} connected={connected} connection={connection}>
         {screen === 'chat' && (
           <ChatScreen
             session={activeSession}
@@ -92,6 +95,12 @@ function AppInner() {
               setActiveSession(created);
               setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
               void loadSessions();
+            }}
+            onSessionUpdated={(updated) => {
+              setSessions((prev) => {
+                const next = prev.map((s) => (s.id === updated.id ? updated : s));
+                return next.some((s) => s.id === updated.id) ? next : [updated, ...next];
+              });
             }}
             onNewChat={() => void newChat()}
             onOpenSession={openSession}

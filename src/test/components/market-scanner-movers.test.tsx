@@ -62,7 +62,7 @@ beforeEach(() => {
   market.mockResolvedValue(snapshot());
   scan.mockResolvedValue(scanResult());
 });
-afterEach(() => { cleanup(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('live market scanner: mode, date and market movers', () => {
   it('switches from strategy scan to market movers and renders the movers sections', async () => {
@@ -145,6 +145,126 @@ describe('live market scanner: mode, date and market movers', () => {
     expect(screen.getByTestId('movers-note').textContent).toMatch(/End-of-day/);
   });
 
+  it('sorts each movers table from its headers and keeps missing values last', async () => {
+    market.mockResolvedValueOnce(snapshot({
+      movers: movers({
+        topGainers: [
+          trend({ id: 1, ticker: 'MIDCO', ltp: 500, changePercent: 1.5 }),
+          trend({ id: 2, ticker: 'TOPCO', changePercent: 9.5 }),
+          trend({ id: 3, ticker: 'NODATA', ltp: undefined, changePercent: undefined, volumeRatio: undefined }),
+        ],
+      }),
+    }));
+    renderScreen();
+    openMovers();
+    const gainers = await screen.findByTestId('movers-gainers');
+    const tickers = () => within(gainers).getAllByTestId('movers-gainers-row').map((row) => row.textContent || '');
+
+    // Default: change descending, with the unreported change last.
+    expect(tickers()[0]).toContain('TOPCO');
+    expect(tickers()[1]).toContain('MIDCO');
+    expect(tickers()[2]).toContain('NODATA');
+
+    fireEvent.click(within(gainers).getByTestId('movers-gainers-sort-change'));
+    expect(tickers()[0]).toContain('MIDCO');
+    expect(tickers()[1]).toContain('TOPCO');
+    expect(tickers()[2]).toContain('NODATA');
+
+    // A new numeric column starts descending: top price first, no price last.
+    fireEvent.click(within(gainers).getByTestId('movers-gainers-sort-price'));
+    expect(tickers()[0]).toContain('TOPCO');
+    expect(tickers()[1]).toContain('MIDCO');
+    expect(tickers()[2]).toContain('NODATA');
+  });
+
+  it('honours the 10/25/50 row limit and says how many rows are hidden', async () => {
+    const twelve = Array.from({ length: 12 }, (_, i) => trend({ id: i + 1, ticker: `G${i + 1}`, changePercent: i + 1 }));
+    market.mockResolvedValueOnce(snapshot({ movers: movers({ topGainers: twelve }) }));
+    renderScreen();
+    openMovers();
+    await screen.findByTestId('movers-gainers');
+
+    expect(screen.getAllByTestId('movers-gainers-row')).toHaveLength(10);
+    expect(screen.getByTestId('movers-gainers-count').textContent).toContain('12');
+    expect(screen.getByTestId('movers-gainers-truncated').textContent).toContain('10 / 12');
+
+    fireEvent.change(screen.getByTestId('movers-row-limit'), { target: { value: '25' } });
+    expect(screen.getAllByTestId('movers-gainers-row')).toHaveLength(12);
+    expect(screen.queryByTestId('movers-gainers-truncated')).toBeNull();
+  });
+
+  it('navigates to older and newer trading sessions from the snapshot calendar', async () => {
+    market.mockResolvedValue(snapshot());
+    renderScreen();
+    openMovers();
+    await screen.findByTestId('movers-gainers');
+
+    const prev = screen.getByTestId('movers-prev-session') as HTMLButtonElement;
+    const next = screen.getByTestId('movers-next-session') as HTMLButtonElement;
+    expect(prev.disabled).toBe(false);
+    expect(next.disabled).toBe(true);
+    expect(screen.getByTestId('movers-session-date').textContent).toBe('02 Jan 2025');
+
+    fireEvent.click(prev);
+    await waitFor(() => expect(market).toHaveBeenCalledTimes(2));
+    expect(market).toHaveBeenLastCalledWith({ universe: 'NIFTY_50', asOf: '2025-01-01' }, expect.anything());
+    await waitFor(() => expect(screen.getByTestId('movers-session-date').textContent).toBe('01 Jan 2025'));
+    expect((screen.getByTestId('movers-next-session') as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByTestId('movers-next-session'));
+    await waitFor(() => expect(market).toHaveBeenCalledTimes(3));
+    expect(market.mock.calls[2][0]).toEqual({ universe: 'NIFTY_50', asOf: '2025-01-02' });
+    await waitFor(() => expect(screen.getByTestId('movers-session-date').textContent).toBe('02 Jan 2025'));
+  });
+
+  it('exports the visible movers with real snapshot metadata and cleans the blob URL', async () => {
+    const create = vi.fn((_blob: Blob) => 'blob:movers');
+    const revoke = vi.fn();
+    const OriginalURL = URL;
+    class DownloadURL extends OriginalURL { static createObjectURL = create; static revokeObjectURL = revoke; }
+    vi.stubGlobal('URL', DownloadURL);
+    let downloaded = '';
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { downloaded = this.download; });
+
+    renderScreen();
+    openMovers();
+    await screen.findByTestId('movers-gainers');
+    fireEvent.click(screen.getByTestId('movers-export'));
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(downloaded).toBe('stragy-movers-2025-01-02.csv');
+    expect(revoke).toHaveBeenCalledWith('blob:movers');
+    const text = await (create.mock.calls[0][0] as Blob).text();
+    expect(text).toContain('"As of","02 Jan 2025"');
+    expect(text).toContain('"Universe","NIFTY_50"');
+    expect(text).toContain('"Mode","Demo (modeled — not observed prices)"');
+    expect(text).toContain('"Coverage","50/50"');
+    expect(text).toContain('"Rows per table","10"');
+    expect(text).toContain('"Top gainers"');
+    expect(text).toContain('"GAINCO"');
+    expect(text).toContain('"Top losers"');
+    expect(text).toContain('"LOSECO"');
+    expect(text).toContain('"Volume shockers"');
+    expect(text).toContain('"VOLCO"');
+  });
+
+  it('labels real observed snapshots and historical sessions, never demo', async () => {
+    market.mockResolvedValueOnce(snapshot({
+      mode: 'real',
+      sourceCoverage: { YAHOO_PUBLIC_CHART: 50 },
+      movers: movers({ isHistorical: true }),
+    }));
+    renderScreen();
+    openMovers();
+    await screen.findByTestId('movers-gainers');
+
+    expect(screen.getByTestId('movers-mode').textContent).toContain('Observed OHLCV');
+    expect(screen.getByTestId('movers-mode').textContent).not.toContain('Demo');
+    expect(screen.getByTestId('movers-historical').textContent).toContain('Historical');
+    expect(screen.getByTestId('movers-note').textContent).toContain('YAHOO_PUBLIC_CHART (50)');
+  });
+
   it('sorts the sector heatmap by average change and shows breadth counts', async () => {
     renderScreen();
     openMovers();
@@ -155,6 +275,11 @@ describe('live market scanner: mode, date and market movers', () => {
     expect(rows[1].textContent).toContain('Bank');
     expect(screen.getByTestId('movers-breadth').textContent).toContain('30');
     expect(screen.getByTestId('movers-breadth').textContent).toContain('15');
+    expect(screen.getByTestId('breadth-advances').textContent).toContain('30');
+    expect(screen.getByTestId('breadth-declines').textContent).toContain('15');
+    expect(screen.getByTestId('breadth-unchanged').textContent).toContain('5');
+    expect(screen.getByTestId('breadth-ad-ratio').textContent).toContain('2.00');
+    expect(screen.getByTestId('breadth-net').textContent).toContain('+15');
   });
 
   it('shows an honest empty state instead of zeros when coverage is zero', async () => {

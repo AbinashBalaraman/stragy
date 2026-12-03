@@ -74,17 +74,19 @@ Asia/Kolkata, 24-hour.
 **Rule:** at 390×844 the document must not scroll sideways.
 **Check:** `scrollWidth <= innerWidth + 1`.
 
-## G10 — Composer is a usable pill
-**Rule:** the composer has a textarea, a send button, a radius ≥ 20px, and a
-square/circular send target.
-**Why:** the Gemini-style composer redesign.
-**Check:** computed styles and element presence.
+## G10 — Composer is a usable desk bar
+**Rule:** the composer has a textarea, a visible send action with a text label,
+a send target at least 40×30px, and deliberate rounding (radius ≥ 8px).
+**Why:** the desk-bar redesign; a control that cannot be identified or tapped
+is not a composer, and the old floating pill no longer applies.
+**Check:** computed styles, element presence, and the send label.
 
 ## G11 — Sessions are grouped and distinguishable
-**Rule:** the session list renders recency group headers, and duplicate
-auto-titles carry a time suffix.
-**Why:** six identical "Greeting" rows.
-**Check:** `session-group` count > 0; duplicate titles contain `· HH:MM`.
+**Rule:** the session list renders recency group headers, and no two rows have
+identical title + meta text. Exact title+minute twins get an ordinal instead of
+lengthening every title with a date suffix.
+**Why:** six identical "Greeting" rows were indistinguishable.
+**Check:** `session-group` count > 0; no duplicate normalised row text.
 
 ## G12 — Tool rows are named
 **Rule:** no tool row renders without a name.

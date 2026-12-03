@@ -3,6 +3,18 @@ import { formatMessageTime } from './timeLabel';
 
 export const baseTitle = (s: SessionInfo): string => s.title || 'Untitled research';
 
+/**
+ * The first prompt is a better title than "New research chat" while the server
+ * is still generating one. Keep it to one short line; the transcript itself
+ * remains the full question.
+ */
+export function provisionalTitle(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim().replace(/^\/\w+\s+/, '');
+  if (!clean) return '';
+  const first = clean.split(/(?<=[.!?])\s/)[0] || clean;
+  return first.length > 64 ? `${first.slice(0, 61).trimEnd()}…` : first;
+}
+
 /** Titles that repeat in the list. Sessions auto-title from their first prompt,
  *  so a run of "Greeting" threads is otherwise indistinguishable. */
 export function duplicatedTitles(sessions: SessionInfo[]): Set<string> {

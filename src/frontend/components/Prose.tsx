@@ -29,6 +29,18 @@ export function Prose({ text, className, lang, testId }: { text: string; classNa
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
 
+    // A bold-only label on its own line is a section label, not the start of
+    // the sentence below it. Keep them as separate blocks so answers read as
+    // headed sections instead of one run-on paragraph.
+    const label = line.trim().match(/^\*\*([^*]+)\*\*$/);
+    if (label && i + 1 < lines.length && lines[i + 1].trim()
+      && !/^\s*(?:#{1,4}\s|[-*+]\s|\d+[.)]\s|```)/.test(lines[i + 1])
+      && !lines[i + 1].includes('|')) {
+      blocks.push(<p key={`k${key++}`}><strong>{inline(label[1], `label${key}`)}</strong></p>);
+      i++;
+      continue;
+    }
+
     if (line.trim().startsWith('```')) {
       const code: string[] = [];
       i++;

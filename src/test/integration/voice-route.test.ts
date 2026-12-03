@@ -97,6 +97,23 @@ describe('POST /api/v2/voice/transcribe', () => {
     expect(response.body.error.message).toContain('HTTP 429');
   });
 
+  it('passes the requested language to the local sidecar', async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes('127.0.0.1')) {
+        return new Response(JSON.stringify({ text: 'லோக்கல் உரை', provider: { model: 'faster-whisper-small' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error('OpenRouter must not be called when the local sidecar answers');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const app = await setup();
+    const response = await request(app).post('/api/v2/voice/transcribe').send({ audio: dataUrl(wavBytes()), format: 'wav', lang: 'ta' });
+    expect(response.status).toBe(200);
+    expect(response.body.text).toBe('லோக்கல் உரை');
+    const localCall = (fetchMock.mock.calls as unknown as [string, RequestInit][])
+      .find(([url]) => String(url).includes('127.0.0.1'));
+    expect(JSON.parse(String(localCall?.[1].body))).toMatchObject({ lang: 'ta' });
+  });
+
   it('limits each client to 10 clips per minute', async () => {
     vi.stubGlobal('fetch', providerOk('ok'));
     const app = await setup();

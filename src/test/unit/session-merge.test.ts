@@ -12,7 +12,7 @@ describe('deriveMessages — one turn is one answer', () => {
   it('merges the assistant messages a tool loop emits into a single turn', () => {
     const list = deriveMessages([
       user('u1', 1000, 'Find oversold NSE stocks'),
-      assistant('a1', 2000, 'I will build the screen.', [
+      assistant('a1', 2000, 'The screen is ready.', [
         { id: 't1', type: 'tool', name: 'get_data_cache', state: { status: 'completed', output: { symbols: 381 } } },
       ]),
       assistant('a2', 3000, 'Cache has 381 symbols.', [
@@ -24,7 +24,7 @@ describe('deriveMessages — one turn is one answer', () => {
     expect(list).toHaveLength(2);
     expect(list[0].role).toBe('user');
     expect(list[1].role).toBe('assistant');
-    expect(list[1].text).toBe('I will build the screen.\n\nCache has 381 symbols.\n\nNo matches in the evaluated subset.');
+    expect(list[1].text).toBe('The screen is ready.\n\nCache has 381 symbols.\n\nNo matches in the evaluated subset.');
     expect(list[1].tools.map((tool) => tool.name)).toEqual(['get_data_cache', 'run_scan']);
     // The clock is when the turn finished, not when it started.
     expect(list[1].time).toBe(4000);

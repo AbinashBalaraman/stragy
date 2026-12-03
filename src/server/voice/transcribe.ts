@@ -256,16 +256,19 @@ export async function transcribeAudio(input: unknown, deps: VoiceDeps = {}): Pro
   if (decoded.length > VOICE_MAX_AUDIO_BYTES) {
     throw new VoiceError('VOICE_TOO_LARGE', 413, undefined, { maxBytes: VOICE_MAX_AUDIO_BYTES, bytes: decoded.length });
   }
-  const apiKey = (deps.apiKey ?? process.env.OPENROUTER_API_KEY ?? '').trim();
-  if (!apiKey) throw new VoiceError('VOICE_NOT_CONFIGURED', 503);
 
   const isWav = request.format === 'wav';
   const wav = isWav ? decoded : await convertToWav(decoded, request.format, deps);
   if (wav.length > VOICE_MAX_AUDIO_BYTES) throw new VoiceError('VOICE_TOO_LARGE', 413, undefined, { maxBytes: VOICE_MAX_AUDIO_BYTES, bytes: wav.length });
 
-  // Local first; any failure is swallowed and the OpenRouter path below proceeds unchanged.
+  // Local first; any failure is swallowed and the OpenRouter path below proceeds
+  // unchanged. The sidecar needs no cloud key, so the key check belongs after
+  // this attempt — a local-only deployment can transcribe without OpenRouter.
   const local = await tryLocalTranscription(wav, request.lang ?? 'en', deps, deps.now ?? Date.now);
   if (local) return local;
+
+  const apiKey = (deps.apiKey ?? process.env.OPENROUTER_API_KEY ?? '').trim();
+  if (!apiKey) throw new VoiceError('VOICE_NOT_CONFIGURED', 503);
 
   const fetchImpl = deps.fetchImpl ?? fetch;
   const now = deps.now ?? Date.now;

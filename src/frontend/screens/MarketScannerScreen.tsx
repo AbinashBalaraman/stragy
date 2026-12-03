@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Activity, ArrowDown, ArrowUp, Ban, CalendarDays, Database, Download, LoaderCircle, RefreshCw, Search } from 'lucide-react';
+import { Activity, ArrowDown, ArrowUp, Ban, CalendarDays, ChevronLeft, ChevronRight, Database, Download, LoaderCircle, RefreshCw, Search } from 'lucide-react';
 import { requestMarketSnapshot, requestScan, type MarketSnapshotResult, type ResearchJobProgress, type ScanResult } from '../../client/api';
 import { STRATEGY_TEMPLATES } from '../../shared/strategy/templates';
 import { plainRule, plainRuleId } from '../../client/plainRules';
@@ -15,10 +15,17 @@ type Match = ScanResult['matches'][number];
 type Movers = NonNullable<MarketSnapshotResult['movers']>;
 type TrendRow = Movers['topGainers'][number];
 type TradingSession = NonNullable<Movers['availableTradingSessions']>[number];
+type MoverTableId = 'gainers' | 'losers' | 'volume' | 'high' | 'low';
+type MoverSort = { key: string; dir: 'asc' | 'desc' };
 
 const money = (v: number) => `₹${v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const pct = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(2)}%`;
 const day = (iso?: string) => (iso ? new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }) : 'date unavailable');
+const scanErrorText = (value: unknown, unreachable: string): string => {
+  const raw = value instanceof Error ? value.message : String(value || '');
+  if (/failed to fetch|networkerror|network error|load failed/i.test(raw)) return unreachable;
+  return raw || unreachable;
+};
 
 /** Only reported numbers are shown; a missing field is an honest dash. */
 const moneyOrDash = (v?: number | null) => typeof v === 'number' && Number.isFinite(v) ? money(v) : '—';
@@ -99,12 +106,109 @@ function exportCsv(matches: Match[], label: (rule: Match['matchedRules'][number]
   URL.revokeObjectURL(url);
 }
 
-type TableColumn = { key: string; header: string; cell: (row: TrendRow) => ReactNode; numeric?: boolean };
+type TableColumn = {
+  key: string;
+  header: string;
+  cell: (row: TrendRow) => ReactNode;
+  numeric?: boolean;
+  /** Default direction when this column is first clicked. */
+  descFirst?: boolean;
+};
 
-/** One honest movers table: reported numbers, dashes for missing fields. */
-function TrendTable({ rows, title, testId, columns, lang }: {
+const DEFAULT_MOVER_SORTS: Record<MoverTableId, MoverSort> = {
+  gainers: { key: 'change', dir: 'desc' },
+  losers: { key: 'change', dir: 'asc' },
+  volume: { key: 'ratio', dir: 'desc' },
+  high: { key: 'distance', dir: 'asc' },
+  low: { key: 'distance', dir: 'asc' },
+};
+
+/**
+ * Sort only reported fields. A missing number (for example an unavailable
+ * volume ratio) always sorts last so an absent value is never presented as 0.
+ */
+function moverSortValue(table: MoverTableId, row: TrendRow, key: string): string | number | null | undefined {
+  switch (key) {
+    case 'ticker': return row.ticker;
+    case 'price': return row.ltp;
+    case 'change': return row.changePercent;
+    case 'ratio': return row.volumeRatio;
+    case 'volume': return row.volume;
+    case 'distance': return table === 'high' ? row.distFrom52WHigh : row.distFrom52WLow;
+    default: return undefined;
+  }
+}
+
+function sortMoverRows(rows: TrendRow[], table: MoverTableId, sort: MoverSort): TrendRow[] {
+  const missing = (v: string | number | null | undefined) => v === null || v === undefined || (typeof v === 'number' && !Number.isFinite(v));
+  return [...rows].sort((a, b) => {
+    const av = moverSortValue(table, a, sort.key);
+    const bv = moverSortValue(table, b, sort.key);
+    if (missing(av) && missing(bv)) return 0;
+    if (missing(av)) return 1;
+    if (missing(bv)) return -1;
+    const cmp = typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av).localeCompare(String(bv));
+    return sort.dir === 'asc' ? cmp : -cmp;
+  });
+}
+
+/** CSV of the tables as displayed: current sort order and row limit, with real snapshot metadata. */
+function exportMoversCsv(input: {
+  asOf: string;
+  asOfIso?: string | null;
+  universe: string;
+  mode: 'demo' | 'real';
+  coverage: string;
+  totalFilteredCount?: number;
+  sources: string;
+  rowsPerTable: number;
+  tables: { title: string; rows: TrendRow[] }[];
+}): void {
+  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const num = (v?: number | null) => typeof v === 'number' && Number.isFinite(v) ? v : '';
+  const lines: string[] = [
+    ['Stragy market movers'].map(esc).join(','),
+    ['As of', input.asOf].map(esc).join(','),
+    ['Universe', input.universe].map(esc).join(','),
+    ['Mode', input.mode === 'real' ? 'Observed (real)' : 'Demo (modeled — not observed prices)'].map(esc).join(','),
+    ['Coverage', input.coverage].map(esc).join(','),
+    ['Evaluated symbols', input.totalFilteredCount ?? ''].map(esc).join(','),
+    ['Sources', input.sources].map(esc).join(','),
+    ['Rows per table', input.rowsPerTable].map(esc).join(','),
+    ['Prices', 'End-of-day · delayed, not live prices'].map(esc).join(','),
+    '',
+  ];
+  for (const table of input.tables) {
+    lines.push(esc(table.title));
+    lines.push(['Ticker', 'Name', 'Sector', 'Last price (INR)', 'Change %', 'Volume', 'Volume ratio', '52W high distance %', '52W low distance %'].map(esc).join(','));
+    for (const row of table.rows) {
+      lines.push([
+        row.ticker, row.name, row.sector, num(row.ltp), num(row.changePercent), num(row.volume),
+        num(row.volumeRatio), num(row.distFrom52WHigh), num(row.distFrom52WLow),
+      ].map(esc).join(','));
+    }
+    lines.push('');
+  }
+  const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `stragy-movers-${input.asOfIso ?? new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+/** One honest movers table: reported numbers, dashes for missing fields, sortable headers. */
+function TrendTable({ rows, title, testId, columns, lang, limit, sort, onSort }: {
   rows: TrendRow[]; title: string; testId: string; columns: TableColumn[]; lang: Lang;
+  limit: number; sort: MoverSort; onSort: (key: string, descFirst: boolean) => void;
 }) {
+  const shown = rows.slice(0, limit);
+  const sortIcon = (key: string) => sort.key === key ? (sort.dir === 'desc' ? <ArrowDown size={11} /> : <ArrowUp size={11} />) : null;
+  const header = (key: string, label: string, descFirst: boolean, numeric?: boolean) => (
+    <th key={key} scope="col" className={numeric ? 'tnum' : undefined} aria-sort={sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button type="button" className="sort-btn" data-testid={`${testId}-sort-${key}`} onClick={() => onSort(key, descFirst)}>{label}{sortIcon(key)}</button>
+    </th>
+  );
   return (
     <section className="panel" data-testid={testId}>
       <div className="panel-head">
@@ -117,25 +221,32 @@ function TrendTable({ rows, title, testId, columns, lang }: {
         {rows.length === 0 ? (
           <div className="empty" style={{ padding: 22 }} data-testid={`${testId}-empty`}>{t(lang, 'noRowsInSession')}</div>
         ) : (
-          <div className="scan-table-wrap" role="region" aria-label={title} tabIndex={0}>
-            <table className="scan-table">
-              <caption className="sr-only">{title}</caption>
-              <thead><tr>
-                <th scope="col">{t(lang, 'ticker')}</th>
-                <th scope="col">{t(lang, 'name')}</th>
-                {columns.map((c) => <th scope="col" key={c.key} className={c.numeric ? 'tnum' : undefined}>{c.header}</th>)}
-              </tr></thead>
-              <tbody>
-                {rows.map((row, i) => (
-                  <tr key={`${row.ticker || 'row'}-${i}`} data-testid={`${testId}-row`}>
-                    <td><b>{row.ticker || '—'}</b><div className="muted mono" style={{ fontSize: 'var(--fs-xs)' }}>{row.sector || '—'}</div></td>
-                    <td>{row.name || '—'}</td>
-                    {columns.map((c) => <td key={c.key} className={c.numeric ? 'tnum' : undefined}>{c.cell(row)}</td>)}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div className="scan-table-wrap" role="region" aria-label={title} tabIndex={0}>
+              <table className="scan-table">
+                <caption className="sr-only">{title} — click a highlighted header to sort</caption>
+                <thead><tr>
+                  {header('ticker', t(lang, 'ticker'), false)}
+                  <th scope="col">{t(lang, 'name')}</th>
+                  {columns.map((c) => header(c.key, c.header, c.descFirst ?? true, c.numeric))}
+                </tr></thead>
+                <tbody>
+                  {shown.map((row, i) => (
+                    <tr key={`${row.ticker || 'row'}-${i}`} data-testid={`${testId}-row`}>
+                      <td><b>{row.ticker || '—'}</b><div className="muted mono" style={{ fontSize: 'var(--fs-xs)' }}>{row.sector || '—'}</div></td>
+                      <td>{row.name || '—'}</td>
+                      {columns.map((c) => <td key={c.key} className={c.numeric ? 'tnum' : undefined}>{c.cell(row)}</td>)}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {rows.length > shown.length && (
+              <p className="movers-truncated" data-testid={`${testId}-truncated`}>
+                {t(lang, 'showingRows')} {shown.length} / {rows.length}
+              </p>
+            )}
+          </>
         )}
       </div>
     </section>
@@ -162,6 +273,8 @@ export function MarketScannerScreen({ cache }: Props) {
   const [snapshotRunning, setSnapshotRunning] = useState(false);
   const [snapshotError, setSnapshotError] = useState('');
   const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'score', dir: 'desc' });
+  const [moverSorts, setMoverSorts] = useState<Record<MoverTableId, MoverSort>>(DEFAULT_MOVER_SORTS);
+  const [moverRowLimit, setMoverRowLimit] = useState(10);
   const controller = useRef<AbortController | null>(null);
   const hasRunRef = useRef(false);
   const template = STRATEGY_TEMPLATES[templateIndex] ?? STRATEGY_TEMPLATES[0];
@@ -199,11 +312,11 @@ export function MarketScannerScreen({ cache }: Props) {
       }
       if (!abort.signal.aborted) setResult(mergeScans(parts, total));
     } catch (e) {
-      if (!abort.signal.aborted) setError(e instanceof Error ? e.message : 'The scan did not complete.');
+      if (!abort.signal.aborted) setError(scanErrorText(e, t(lang, 'engineUnreachable')));
     } finally {
       if (!abort.signal.aborted) setRunning(false);
     }
-  }, [universe, limit, template, asOf]);
+  }, [universe, limit, template, asOf, lang]);
 
   const loadMovers = useCallback(async (override?: string) => {
     controller.current?.abort();
@@ -221,11 +334,11 @@ export function MarketScannerScreen({ cache }: Props) {
       const loaded = data.movers?.availableTradingSessions;
       if (loaded?.length) setSessions(loaded);
     } catch (e) {
-      if (!abort.signal.aborted) setSnapshotError(e instanceof Error ? e.message : 'The market snapshot did not complete.');
+      if (!abort.signal.aborted) setSnapshotError(scanErrorText(e, t(lang, 'engineUnreachable')));
     } finally {
       if (!abort.signal.aborted) setSnapshotRunning(false);
     }
-  }, [universe, asOf]);
+  }, [universe, asOf, lang]);
 
   // Keep the latest callbacks without making the request effect depend on their
   // identity: a mode, universe or date change re-runs the active view exactly once.
@@ -247,9 +360,15 @@ export function MarketScannerScreen({ cache }: Props) {
   const rows = useMemo(() => result ? sortMatches(result.matches, sort.key, sort.dir) : [], [result, sort]);
   const toggleSort = (key: SortKey) => setSort(current => ({ key, dir: current.key === key && current.dir === 'desc' ? 'asc' : 'desc' }));
   const sortIcon = (key: SortKey) => sort.key === key ? (sort.dir === 'desc' ? <ArrowDown size={11} /> : <ArrowUp size={11} />) : null;
+  const toggleMoverSort = (table: MoverTableId, key: string, descFirst: boolean) => setMoverSorts(current => {
+    const previous = current[table];
+    const dir = previous.key === key ? (previous.dir === 'desc' ? 'asc' : 'desc') : (descFirst ? 'desc' : 'asc');
+    return { ...current, [table]: { key, dir } };
+  });
   const progressText = progress
-    ? `${progress.stage || 'running'}${progress.progress ? ` · ${progress.progress.processed} / ${progress.progress.total}` : ''}${progress.queuedBehind ? ` · ${progress.queuedBehind} ahead` : ''}`
+    ? `${(progress.stage || 'running').replace(/\bsimulation\b/gi, t(lang, 'evaluating'))}${progress.progress ? ` · ${progress.progress.processed} / ${progress.progress.total}` : ''}${progress.queuedBehind ? ` · ${progress.queuedBehind} ahead` : ''}`
     : '';
+  const universeLabel = universe.replace(/_/g, ' ');
 
   const coverage = snapshot?.coverage ?? null;
   const movers: Movers | null = coverage && coverage.succeeded > 0 ? snapshot?.movers ?? null : null;
@@ -266,17 +385,56 @@ export function MarketScannerScreen({ cache }: Props) {
     { key: 'change', header: t(lang, 'dayChange'), cell: (r) => changeCell(r.changePercent), numeric: true },
   ];
   const highColumns: TableColumn[] = [
-    { key: 'distance', header: t(lang, 'distance'), cell: (r) => r.distFrom52WHigh === undefined || r.distFrom52WHigh === null ? '—' : `${numOrDash(r.distFrom52WHigh)}%`, numeric: true },
+    { key: 'distance', header: t(lang, 'distance'), cell: (r) => r.distFrom52WHigh === undefined || r.distFrom52WHigh === null ? '—' : `${numOrDash(r.distFrom52WHigh)}%`, numeric: true, descFirst: false },
     { key: 'price', header: t(lang, 'lastPrice'), cell: (r) => moneyOrDash(r.ltp), numeric: true },
+    { key: 'change', header: t(lang, 'dayChange'), cell: (r) => changeCell(r.changePercent), numeric: true },
   ];
   const lowColumns: TableColumn[] = [
-    { key: 'distance', header: t(lang, 'distance'), cell: (r) => r.distFrom52WLow === undefined || r.distFrom52WLow === null ? '—' : `${numOrDash(r.distFrom52WLow)}%`, numeric: true },
+    { key: 'distance', header: t(lang, 'distance'), cell: (r) => r.distFrom52WLow === undefined || r.distFrom52WLow === null ? '—' : `${numOrDash(r.distFrom52WLow)}%`, numeric: true, descFirst: false },
     { key: 'price', header: t(lang, 'lastPrice'), cell: (r) => moneyOrDash(r.ltp), numeric: true },
+    { key: 'change', header: t(lang, 'dayChange'), cell: (r) => changeCell(r.changePercent), numeric: true },
   ];
+  const moverRows: Record<MoverTableId, TrendRow[]> = {
+    gainers: sortMoverRows(movers?.topGainers ?? [], 'gainers', moverSorts.gainers),
+    losers: sortMoverRows(movers?.topLosers ?? [], 'losers', moverSorts.losers),
+    volume: sortMoverRows(movers?.volumeShockers ?? [], 'volume', moverSorts.volume),
+    high: sortMoverRows(movers?.nearFiftyTwoWeekHigh ?? [], 'high', moverSorts.high),
+    low: sortMoverRows(movers?.nearFiftyTwoWeekLow ?? [], 'low', moverSorts.low),
+  };
+  const hasMoverRows = Object.values(moverRows).some((list) => list.length > 0);
+  // Sessions arrive newest first, so index + 1 is older and index - 1 is newer.
+  const sessionIndex = asOf ? sessions.findIndex((s) => s.date === asOf) : (sessions.length ? 0 : -1);
+  const olderSession = sessionIndex >= 0 ? sessions[sessionIndex + 1] : undefined;
+  const newerSession = sessionIndex > 0 ? sessions[sessionIndex - 1] : undefined;
+  const activeSessionLabel = asOf ? day(asOf) : (movers?.formattedDate || (snapshotDate ? day(snapshotDate) : '—'));
+  const coverageLabel = `${coverage?.succeeded ?? 0}/${coverage?.requested ?? 0}`;
+  const sourceLabel = Object.entries(snapshot?.sourceCoverage ?? {}).filter(([, count]) => count > 0).map(([source, count]) => `${source} (${count})`).join(', ') || '—';
+  const modeIsReal = snapshot?.mode === 'real';
+  const downloadMovers = () => {
+    if (!movers) return;
+    exportMoversCsv({
+      asOf: movers.asOfDate ? day(movers.asOfDate) : '—',
+      asOfIso: movers.asOfDate,
+      universe,
+      mode: modeIsReal ? 'real' : 'demo',
+      coverage: coverageLabel,
+      totalFilteredCount: movers.totalFilteredCount,
+      sources: sourceLabel,
+      rowsPerTable: moverRowLimit,
+      tables: [
+        { title: t(lang, 'moversGainers'), rows: moverRows.gainers.slice(0, moverRowLimit) },
+        { title: t(lang, 'moversLosers'), rows: moverRows.losers.slice(0, moverRowLimit) },
+        { title: t(lang, 'moversVolume'), rows: moverRows.volume.slice(0, moverRowLimit) },
+        { title: t(lang, 'moversNearHigh'), rows: moverRows.high.slice(0, moverRowLimit) },
+        { title: t(lang, 'moversNearLow'), rows: moverRows.low.slice(0, moverRowLimit) },
+      ],
+    });
+  };
   const breadth = movers?.marketBreadth;
   const breadthTotal = breadth ? breadth.advances + breadth.declines + breadth.unchanged : 0;
   const advancePct = breadthTotal > 0 ? (breadth!.advances / breadthTotal) * 100 : 0;
   const declinePct = breadthTotal > 0 ? (breadth!.declines / breadthTotal) * 100 : 0;
+  const netBreadth = breadth ? breadth.advances - breadth.declines : 0;
   const sectors = useMemo(
     () => [...(movers?.sectorHeatmap ?? [])].sort((a, b) => b.avgChangePercent - a.avgChangePercent),
     [movers],
@@ -317,9 +475,9 @@ export function MarketScannerScreen({ cache }: Props) {
                 <span>{t(lang, 'maxSymbols')}</span>
                 <input className="sel" type="number" min={1} max={2000} value={limit} data-testid="scanner-limit" onChange={(e) => setLimit(Number(e.target.value))} disabled={running || snapshotRunning} />
               </label>
-              <label className="field">
+              <label className="field field-wide">
                 <span>{t(lang, 'strategy')}</span>
-                <select className="sel" data-testid="scanner-strategy" value={templateIndex} onChange={(e) => setTemplateIndex(Number(e.target.value))} disabled={running || snapshotRunning}>
+                <select className="sel" data-testid="scanner-strategy" title={STRATEGY_TEMPLATES[templateIndex]?.name} value={templateIndex} onChange={(e) => setTemplateIndex(Number(e.target.value))} disabled={running || snapshotRunning}>
                   {STRATEGY_TEMPLATES.map((s, i) => <option key={s.id} value={i}>{s.name}</option>)}
                 </select>
               </label>
@@ -346,8 +504,8 @@ export function MarketScannerScreen({ cache }: Props) {
               )}
               <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>
                 {mode === 'strategy'
-                  ? `${Math.min(2000, Math.max(1, limit))} symbols · ${universe}${limit > 200 ? ' · runs in background batches of 200' : ''}`
-                  : `${universe} · ${t(lang, 'eodDelayed')}`}
+                  ? `${Math.min(2000, Math.max(1, limit))} symbols · ${universeLabel}${limit > 200 ? ' · runs in background batches of 200' : ''}`
+                  : `${universeLabel} · ${t(lang, 'eodDelayed')}`}
               </span>
             </div>
             {mode === 'strategy' && running && (
@@ -378,13 +536,45 @@ export function MarketScannerScreen({ cache }: Props) {
                   <div className="panel-head">
                     <div style={{ fontWeight: 600 }}>{t(lang, 'marketMovers')}</div>
                     <div className="chiprow" style={{ margin: 0, marginLeft: 'auto' }}>
-                      <span className="chip" data-testid="movers-coverage"><span className="cdot" />{t(lang, 'coverage')}: {coverage?.succeeded ?? 0}/{coverage?.requested ?? 0}</span>
+                      <span className={`chip ${modeIsReal ? 'ready' : 'caveat'}`} data-testid="movers-mode"><span className="cdot" />{modeIsReal ? t(lang, 'sourceObserved') : t(lang, 'sourceDemo')}</span>
+                      {movers?.isHistorical && <span className="chip caveat" data-testid="movers-historical"><span className="cdot" />{t(lang, 'historicalSession')}</span>}
+                      <span className="chip" data-testid="movers-coverage"><span className="cdot" />{t(lang, 'coverage')}: {coverageLabel}</span>
                       <span className="chip" data-testid="movers-asof"><span className="cdot" />{t(lang, 'asOf')}: {movers?.formattedDate || (snapshotDate ? day(snapshotDate) : '—')}</span>
                     </div>
                   </div>
                   <div className="panel-body">
-                    <p className="disclaimer" style={{ marginTop: 0 }} data-testid="movers-note">
-                      {t(lang, 'eodDelayed')}. {movers?.totalFilteredCount !== undefined ? `${movers.totalFilteredCount} ${t(lang, 'symbols')}` : '—'} · {universe}.
+                    <div className="movers-toolbar">
+                      <div className="movers-session-nav" role="group" aria-label={t(lang, 'sessionNavigation')} data-testid="movers-session-nav">
+                        <button type="button" className="btn ghost movers-session-btn" data-testid="movers-prev-session"
+                          disabled={!olderSession}
+                          title={olderSession ? `${t(lang, 'previousSession')}: ${day(olderSession.date)}` : t(lang, 'previousSession')}
+                          aria-label={olderSession ? `${t(lang, 'previousSession')}: ${day(olderSession.date)}` : t(lang, 'previousSession')}
+                          onClick={() => olderSession && setAsOf(olderSession.date)}>
+                          <ChevronLeft size={14} /> {t(lang, 'previousSession')}
+                        </button>
+                        <b className="movers-session-date" data-testid="movers-session-date">{activeSessionLabel}</b>
+                        <button type="button" className="btn ghost movers-session-btn" data-testid="movers-next-session"
+                          disabled={!newerSession}
+                          title={newerSession ? `${t(lang, 'nextSession')}: ${day(newerSession.date)}` : t(lang, 'nextSession')}
+                          aria-label={newerSession ? `${t(lang, 'nextSession')}: ${day(newerSession.date)}` : t(lang, 'nextSession')}
+                          onClick={() => newerSession && setAsOf(newerSession.date)}>
+                          {t(lang, 'nextSession')} <ChevronRight size={14} />
+                        </button>
+                      </div>
+                      <label className="field movers-row-limit">
+                        <span>{t(lang, 'rowsPerTable')}</span>
+                        <select className="sel" data-testid="movers-row-limit" value={moverRowLimit} onChange={(e) => setMoverRowLimit(Number(e.target.value))}>
+                          {[10, 25, 50].map((n) => <option key={n} value={n}>{n}</option>)}
+                        </select>
+                      </label>
+                      {hasMoverRows && (
+                        <button type="button" className="btn ghost" data-testid="movers-export" onClick={downloadMovers} style={{ marginLeft: 'auto' }}>
+                          <Download size={13} /> {t(lang, 'exportCsv')}
+                        </button>
+                      )}
+                    </div>
+                    <p className="disclaimer" style={{ marginTop: 12 }} data-testid="movers-note">
+                      {t(lang, 'eodDelayed')}. {movers?.totalFilteredCount !== undefined ? `${movers.totalFilteredCount} ${t(lang, 'symbols')}` : '—'} · {universeLabel} · {t(lang, 'sources')}: {sourceLabel}.
                     </p>
                   </div>
                 </div>
@@ -399,30 +589,31 @@ export function MarketScannerScreen({ cache }: Props) {
                 ) : (
                   <>
                     <div style={{ display: 'grid', gap: 14, gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))' }}>
-                      <TrendTable testId="movers-gainers" title={t(lang, 'moversGainers')} rows={movers.topGainers ?? []} columns={priceColumns} lang={lang} />
-                      <TrendTable testId="movers-losers" title={t(lang, 'moversLosers')} rows={movers.topLosers ?? []} columns={priceColumns} lang={lang} />
+                      <TrendTable testId="movers-gainers" title={t(lang, 'moversGainers')} rows={moverRows.gainers} columns={priceColumns} lang={lang} limit={moverRowLimit} sort={moverSorts.gainers} onSort={(key, descFirst) => toggleMoverSort('gainers', key, descFirst)} />
+                      <TrendTable testId="movers-losers" title={t(lang, 'moversLosers')} rows={moverRows.losers} columns={priceColumns} lang={lang} limit={moverRowLimit} sort={moverSorts.losers} onSort={(key, descFirst) => toggleMoverSort('losers', key, descFirst)} />
                     </div>
-                    <TrendTable testId="movers-volume" title={t(lang, 'moversVolume')} rows={movers.volumeShockers ?? []} columns={volumeColumns} lang={lang} />
+                    <TrendTable testId="movers-volume" title={t(lang, 'moversVolume')} rows={moverRows.volume} columns={volumeColumns} lang={lang} limit={moverRowLimit} sort={moverSorts.volume} onSort={(key, descFirst) => toggleMoverSort('volume', key, descFirst)} />
                     <div style={{ display: 'grid', gap: 14, gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))' }}>
-                      <TrendTable testId="movers-high" title={t(lang, 'moversNearHigh')} rows={movers.nearFiftyTwoWeekHigh ?? []} columns={highColumns} lang={lang} />
-                      <TrendTable testId="movers-low" title={t(lang, 'moversNearLow')} rows={movers.nearFiftyTwoWeekLow ?? []} columns={lowColumns} lang={lang} />
+                      <TrendTable testId="movers-high" title={t(lang, 'moversNearHigh')} rows={moverRows.high} columns={highColumns} lang={lang} limit={moverRowLimit} sort={moverSorts.high} onSort={(key, descFirst) => toggleMoverSort('high', key, descFirst)} />
+                      <TrendTable testId="movers-low" title={t(lang, 'moversNearLow')} rows={moverRows.low} columns={lowColumns} lang={lang} limit={moverRowLimit} sort={moverSorts.low} onSort={(key, descFirst) => toggleMoverSort('low', key, descFirst)} />
                     </div>
                     <section className="panel" data-testid="movers-breadth">
                       <div className="panel-head"><div style={{ fontWeight: 600 }}>{t(lang, 'moversBreadth')}</div></div>
                       <div className="panel-body">
                         {breadth ? (
                           <>
+                            <div className="movers-stats" data-testid="movers-breadth-stats">
+                              <div className="mover-stat up" data-testid="breadth-advances"><span className="k">{t(lang, 'advances')}</span><span className="v">{breadth.advances}</span></div>
+                              <div className="mover-stat down" data-testid="breadth-declines"><span className="k">{t(lang, 'declines')}</span><span className="v">{breadth.declines}</span></div>
+                              <div className="mover-stat" data-testid="breadth-unchanged"><span className="k">{t(lang, 'unchanged')}</span><span className="v">{breadth.unchanged}</span></div>
+                              <div className="mover-stat" data-testid="breadth-ad-ratio"><span className="k">{t(lang, 'advanceDeclineRatio')}</span><span className="v">{numOrDash(breadth.advanceDeclineRatio)}</span></div>
+                              <div className="mover-stat" data-testid="breadth-bullish"><span className="k">{t(lang, 'bullishPercent')}</span><span className="v">{numOrDash(breadth.bullishPercent, 1)}%</span></div>
+                              <div className={`mover-stat ${netBreadth >= 0 ? 'up' : 'down'}`} data-testid="breadth-net"><span className="k">{t(lang, 'netBreadth')}</span><span className="v">{netBreadth > 0 ? '+' : ''}{netBreadth}</span></div>
+                            </div>
                             <div role="img" aria-label={`${breadth.advances} ${t(lang, 'advances')}, ${breadth.declines} ${t(lang, 'declines')}, ${breadth.unchanged} ${t(lang, 'unchanged')}`}
                               style={{ display: 'flex', height: 8, borderRadius: 999, overflow: 'hidden', background: 'var(--surface-2)' }}>
                               <div style={{ width: `${advancePct}%`, background: 'var(--up)' }} />
                               <div style={{ width: `${declinePct}%`, background: 'var(--down)' }} />
-                            </div>
-                            <div className="chiprow">
-                              <span className="chip"><span className="cdot" />{t(lang, 'advances')}: {breadth.advances}</span>
-                              <span className="chip"><span className="cdot" />{t(lang, 'declines')}: {breadth.declines}</span>
-                              <span className="chip"><span className="cdot" />{t(lang, 'unchanged')}: {breadth.unchanged}</span>
-                              <span className="chip"><span className="cdot" />A/D: {numOrDash(breadth.advanceDeclineRatio)}</span>
-                              <span className="chip"><span className="cdot" />{t(lang, 'bullishPercent')}: {numOrDash(breadth.bullishPercent, 1)}%</span>
                             </div>
                           </>
                         ) : (
@@ -526,7 +717,7 @@ export function MarketScannerScreen({ cache }: Props) {
 
         {mode === 'strategy' && !result && !running && !error && (
           <div className="empty panel" style={{ padding: 40 }} data-testid="scanner-empty">
-            <div><Activity size={24} color="var(--accent)" style={{ margin: '0 auto 12px' }} /><p>Choose a universe and strategy, then run a scan.</p><p className="muted" style={{ fontSize: 'var(--fs-xs)' }}><Database size={12} style={{ display: 'inline', verticalAlign: 'middle' }} /> Cache {cache?.symbols ?? '—'} symbols · EOD {cache?.lastDate || '—'}</p></div>
+            <div><Activity size={24} color="var(--accent)" style={{ margin: '0 auto 12px' }} /><p>{t(lang, 'scanIdle')}</p><p className="muted" style={{ fontSize: 'var(--fs-xs)' }}><Database size={12} style={{ display: 'inline', verticalAlign: 'middle' }} /> Cache {cache?.symbols ?? '—'} symbols · EOD {cache?.lastDate || '—'}</p></div>
           </div>
         )}
       </div>
