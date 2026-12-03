@@ -93,14 +93,18 @@ function AppInner() {
             sessions={sessions}
             onSessionCreated={(created) => {
               setActiveSession(created);
+              // Do not refetch here: the server list can lag the creation by a
+              // beat, and replacing the list would make the new row disappear
+              // while its first turn is still running. The title refresh after
+              // the turn calls loadSessions when the row is durable.
               setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
-              void loadSessions();
             }}
             onSessionUpdated={(updated) => {
               setSessions((prev) => {
                 const next = prev.map((s) => (s.id === updated.id ? updated : s));
                 return next.some((s) => s.id === updated.id) ? next : [updated, ...next];
               });
+              void loadSessions();
             }}
             onNewChat={() => void newChat()}
             onOpenSession={openSession}

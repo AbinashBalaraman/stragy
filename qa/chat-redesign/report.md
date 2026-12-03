@@ -61,6 +61,16 @@ npm run build:frontend                   PASS
 Screenshots (2× DPR): `/data/tmp/opencode/final/{desk,laptop,phone}-{home,threads,thread,scanner}.png`,
 Tamil and failure states in `/data/tmp/opencode/final2/` and `/data/tmp/opencode/flow/`.
 
+## Additional checks
+
+- **Copy:** copied answer text matched the rendered answer exactly (485/485 chars).
+- **Reload:** 4 user / 3 assistant rows before and after a full reload; no duplicates.
+- **Switch mid-turn:** the other thread stayed `Ready` with no Stop button, a
+  `A turn is still running in …` strip with View/Stop appeared, and the running
+  thread kept its own transcript when reopened. The session list no longer
+  refetches over a just-created row, so the new thread stays visible while its
+  first turn is running.
+
 ## Honest limits
 
 - The default `opencode-go/hy4-flash-free` is unavailable in this environment

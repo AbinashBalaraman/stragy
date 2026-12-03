@@ -460,8 +460,10 @@ export function turnInterrupted(messages: Message[]): boolean {
   const lastUserAt = Math.max(0, ...messages
     .filter((m) => m.type === 'user')
     .map((m) => m.time?.created ?? 0));
+  // Any arrived text means the desk did answer something; the "before it
+  // answered" note would be false even for a short or partial reply.
   const answered = messages.some((m) => m.type === 'assistant'
-    && messageText(m).trim().length > 200 && (m.time?.created ?? 0) >= lastUserAt);
+    && messageText(m).trim().length > 0 && (m.time?.created ?? 0) >= lastUserAt);
   return !answered;
 }
 

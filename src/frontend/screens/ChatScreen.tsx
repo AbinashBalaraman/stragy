@@ -276,7 +276,9 @@ export function ChatScreen({
   }, [busy]);
 
   const currentSessionId = session?.id ?? sessionRef.current?.id ?? null;
-  const viewBusy = busy && (!busySessionId || busySessionId === currentSessionId);
+  // A turn that has not created its session yet may only own the empty desk;
+  // it must never paint "working" over a thread the reader switched to.
+  const viewBusy = busy && (busySessionId ? busySessionId === currentSessionId : session == null);
   const busyElsewhere = busy && !viewBusy;
 
   useEffect(() => {

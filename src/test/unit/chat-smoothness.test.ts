@@ -77,6 +77,10 @@ describe('turn failures and stops are honest', () => {
     ];
     expect(turnInterrupted(interrupted)).toBe(true);
     expect(turnInterrupted([...interrupted, { id: 'u2', type: 'user', time: { created: at + 20 } }])).toBe(false);
+    expect(turnInterrupted([
+      ...interrupted,
+      { id: 'a', type: 'assistant', content: [{ type: 'text', text: 'A short but real answer.' }], time: { created: at + 30 } },
+    ])).toBe(false);
   });
 });
 
