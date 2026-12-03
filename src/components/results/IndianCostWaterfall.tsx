@@ -1,7 +1,10 @@
 import React from 'react';
 import { IndianCostBreakdown, CostModelConfig } from '../../shared/strategy/types';
-import { Receipt } from 'lucide-react';
-import { FinanceTooltip } from '../common/Tooltip';
+import { formatINR } from '../../shared/format';
+import { CardShell } from '../common/CardShell';
+import { DataTable, type DataColumn } from '../common/DataTable';
+import { StatRow } from '../common/StatRow';
+import { Disclosure } from '../common/Disclosure';
 
 interface IndianCostWaterfallProps {
   costs?: IndianCostBreakdown;
@@ -13,116 +16,72 @@ interface IndianCostWaterfallProps {
   tradeType?: 'DELIVERY' | 'INTRADAY';
 }
 
+interface CostRow {
+  name: string;
+  basis: string;
+  amount: number;
+  hint: string;
+}
+
 export const IndianCostWaterfall: React.FC<IndianCostWaterfallProps> = ({
   costs,
   config,
   costBreakdown,
-  grossPnl,
   netPnl,
   tradesCount,
   tradeType
 }) => {
   const effectiveCosts: IndianCostBreakdown = costs || costBreakdown || {
-    stt: 0,
-    gst: 0,
-    exchangeTxnCharges: 0,
-    sebiCharges: 0,
-    stampDuty: 0,
-    brokerage: 0,
-    slippage: 0,
-    totalCharges: 0,
-    turnover: 0
+    stt: 0, gst: 0, exchangeTxnCharges: 0, sebiCharges: 0, stampDuty: 0, brokerage: 0, slippage: 0, totalCharges: 0, turnover: 0,
   };
-
   const effectiveTradeType = config?.tradeType || tradeType || 'DELIVERY';
   const brokerageFlat = config?.brokerageFlat;
   const slippageBps = config?.slippageBps;
 
-  const items = [
+  const rows: CostRow[] = [
+    { name: 'Securities transaction tax (STT)', amount: effectiveCosts.stt, basis: 'Illustrative schedule', hint: 'Statutory tax on Indian exchange transactions.' },
+    { name: 'GST', amount: effectiveCosts.gst, basis: 'Illustrative schedule', hint: '18% on brokerage and transaction fees.' },
+    { name: 'Exchange transaction fees', amount: effectiveCosts.exchangeTxnCharges, basis: 'Illustrative schedule', hint: 'NSE cash-equity turnover charge.' },
+    { name: 'SEBI regulatory charges', amount: effectiveCosts.sebiCharges, basis: 'Illustrative schedule', hint: 'Capital-market regulatory fee.' },
+    { name: 'State stamp duty', amount: effectiveCosts.stampDuty, basis: 'Illustrative schedule', hint: 'Stamp duty on delivery buy orders.' },
+    { name: 'Brokerage', amount: effectiveCosts.brokerage, basis: brokerageFlat === undefined ? 'See run assumptions' : `${formatINR(brokerageFlat)} per fill`, hint: 'Flat discount brokerage across entry and exit legs.' },
+    { name: 'Slippage (informational)', amount: effectiveCosts.slippage, basis: slippageBps === undefined ? 'Already in fills' : `${slippageBps} bps in fills`, hint: 'Already included in execution prices and gross P&L; not an extra cash debit.' },
+  ];
+
+  const columns: DataColumn<CostRow>[] = [
     {
-      name: 'Securities Transaction Tax (STT)',
-      amount: effectiveCosts.stt,
-      rate: 'Illustrative schedule',
-      tooltip: 'Statutory direct tax levied by Ministry of Finance on Indian exchange transactions.'
+      key: 'name',
+      header: 'Fee',
+      className: 'max-sm:px-2',
+      render: row => (
+        <>
+          <span className="text-[var(--text-1)]" title={row.hint}>{row.name}</span>
+          <span className="st-meta block text-[var(--text-3)] sm:hidden">{row.basis}</span>
+        </>
+      ),
     },
-    {
-      name: 'GST (Goods & Services Tax)',
-      amount: effectiveCosts.gst,
-      rate: 'Illustrative schedule',
-      tooltip: '18% tax applied on brokerage and transaction fees.'
-    },
-    {
-      name: 'Exchange Transaction Fees',
-      amount: effectiveCosts.exchangeTxnCharges,
-      rate: 'Illustrative schedule',
-      tooltip: 'NSE cash equity turnover charge.'
-    },
-    {
-      name: 'SEBI Regulatory Charges',
-      amount: effectiveCosts.sebiCharges,
-      rate: 'Illustrative schedule',
-      tooltip: 'Capital market regulatory fee.'
-    },
-    {
-      name: 'State Stamp Duty',
-      amount: effectiveCosts.stampDuty,
-      rate: 'Illustrative schedule',
-      tooltip: 'Indian Stamp Act duty on equity delivery buy orders.'
-    },
-    {
-      name: 'Brokerage Charges',
-      amount: effectiveCosts.brokerage,
-      rate: brokerageFlat === undefined ? 'See run assumptions' : `₹${brokerageFlat} per fill`,
-      tooltip: 'Flat discount brokerage fee across all executed entry and exit legs.'
-    },
-    {
-      name: 'Embedded Slippage (Informational)',
-      amount: effectiveCosts.slippage,
-      rate: slippageBps === undefined ? 'Already in fills' : `${slippageBps} bps in fills`,
-      tooltip: 'Already included in execution prices and gross P&L. Not an additional cash debit.'
-    }
+    { key: 'basis', header: 'Basis', hideOnMobile: true, render: row => <span className="text-[var(--text-3)]">{row.basis}</span> },
+    { key: 'amount', header: 'Amount', align: 'right', className: 'max-sm:px-2', render: row => <span className="st-tnum whitespace-nowrap">{formatINR(row.amount)}</span> },
   ];
 
   return (
-    <div className="p-4 sm:p-6 bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl space-y-4">
-      <div className="flex items-center justify-between border-b border-[rgba(236,236,237,0.08)] pb-3.5">
-        <div className="flex items-center gap-2.5">
-          <Receipt className="w-5 h-5 text-[#a8c7fa]" />
-          <div>
-            <h3 className="font-syne font-bold text-sm text-[#ececed]">Illustrative Fee Breakdown (Unverified)</h3>
-            <p className="text-[11px] text-[rgba(236,236,237,0.5)]">
-              Total Turnover: ₹{effectiveCosts.turnover.toLocaleString('en-IN')} • Mode: {effectiveTradeType}
-            </p>
-          </div>
-        </div>
-
-        <div className="text-right">
-          <span className="text-xs text-[rgba(236,236,237,0.5)] block">Cash-Debited Fees</span>
-          <span className="text-sm font-extrabold font-mono text-amber-400">
-            -₹{effectiveCosts.totalCharges.toLocaleString('en-IN')}
-          </span>
-        </div>
-      </div>
-
-      <p className="text-xs text-amber-300">Rates are not certified. DP and broker-specific charges are excluded. Gross P&amp;L already includes slippage; net P&amp;L subtracts cash-debited fees only.</p>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-        {items.map((item, idx) => (
-          <div key={idx} className="p-3 bg-[#151517] border border-[rgba(236,236,237,0.08)] rounded-xl space-y-1">
-            <div className="flex items-center justify-between text-xs text-neutral-400">
-              <span className="font-medium truncate flex items-center gap-1">
-                {item.name}
-                <FinanceTooltip content={item.tooltip} />
-              </span>
-            </div>
-            <div className="flex items-baseline justify-between">
-              <span className="font-mono text-sm font-bold text-[#ececed]">
-                ₹{item.amount.toLocaleString('en-IN')}
-              </span>
-              <span className="text-[10px] text-neutral-500 font-mono">{item.rate}</span>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
+    <CardShell
+      title="Costs"
+      meta={`${effectiveTradeType === 'DELIVERY' ? 'Delivery' : 'Intraday'} · ${tradesCount ?? 0} ${(tradesCount ?? 0) === 1 ? 'trade' : 'trades'} · turnover ${formatINR(effectiveCosts.turnover)}`}
+      status={undefined}
+      footer={<Disclosure summary="Rates are illustrative, not certified">
+        <p>No statutory or broker schedule is installed. DP and broker-specific charges are excluded. Gross P&amp;L already includes slippage; net P&amp;L subtracts cash-debited fees only.</p>
+      </Disclosure>}
+    >
+      <StatRow
+        columns={3}
+        stats={[
+          { label: 'Cash-debited fees', value: formatINR(-Math.abs(effectiveCosts.totalCharges)), hint: 'Fees subtracted from net P&L.' },
+          { label: 'Net P&L', value: typeof netPnl === 'number' ? formatINR(netPnl, { signed: true }) : '—', unavailable: typeof netPnl !== 'number', hint: 'After cash-debited fees.' },
+          { label: 'Total charges', value: formatINR(effectiveCosts.totalCharges), hint: 'Sum of the rows below.' },
+        ]}
+      />
+      <DataTable caption="Cost breakdown by fee" columns={columns} rows={rows} rowKey={row => row.name} initialLimit={8} fitMobile />
+    </CardShell>
   );
 };

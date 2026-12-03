@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookMarked, ChartNoAxesCombined, ChevronDown, Menu, MessageSquare, Plus, Radio, Settings2, Sparkles, X } from 'lucide-react';
+import { BookMarked, ChartNoAxesCombined, KeyRound, Menu, MessageSquare, Plus, Radio, Sparkles, X } from 'lucide-react';
 
-export type AppView = 'chat' | 'builder' | 'results' | 'scanner' | 'library';
+export type AppView = 'chat' | 'builder' | 'results' | 'scanner' | 'library' | 'settings';
 
 interface Props {
   activeView: AppView;
   onNavigate: (view: AppView) => void;
   onNewChat: () => void;
   dataMode: 'real' | 'demo' | 'unknown';
+  /** Only set `connected` after an actual Angel One quote has arrived. */
+  liveQuotes?: { connected: boolean; provider: 'angel' | null; loading?: boolean; failed?: boolean };
   children: React.ReactNode;
   footer?: React.ReactNode;
 }
@@ -20,97 +22,76 @@ const dataModeCopy = {
 
 const viewLabel: Record<AppView, string> = {
   chat: 'Chat',
-  builder: 'Builder',
-  results: 'Analytics',
-  scanner: 'Scanner',
+  builder: 'Strategy tester',
+  results: 'Backtest results',
+  scanner: 'Market scanner',
   library: 'Saved strategies',
+  settings: 'Settings',
 };
+
+/** Rail order is fixed by the owner: chat, then the research tools, then settings. */
+const primaryViews = [
+  { view: 'chat' as const, label: 'Chat', icon: MessageSquare },
+  { view: 'scanner' as const, label: 'Market scanner', icon: Radio },
+  { view: 'builder' as const, label: 'Strategy tester', icon: Sparkles },
+  { view: 'results' as const, label: 'Backtest results', icon: ChartNoAxesCombined },
+  { view: 'library' as const, label: 'Saved strategies', icon: BookMarked },
+];
 
 const NavItems: React.FC<{
   activeView: AppView;
   onNavigate: (view: AppView) => void;
   onNewChat: () => void;
-  advancedOpen: boolean;
-  onAdvancedOpenChange: (open: boolean) => void;
-  idPrefix: string;
-}> = ({ activeView, onNavigate, onNewChat, advancedOpen, onAdvancedOpenChange, idPrefix }) => {
-  const advanced = [
-    { view: 'builder' as const, label: 'Strategy builder', icon: Sparkles },
-    { view: 'scanner' as const, label: 'Market scanner', icon: Radio },
-    { view: 'results' as const, label: 'Backtest analytics', icon: ChartNoAxesCombined },
-  ];
+}> = ({ activeView, onNavigate, onNewChat }) => {
+  const itemClass = (active: boolean) =>
+    `flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm ${active ? 'bg-white/[0.08] text-neutral-100' : 'text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-200'}`;
   return (
-    <nav aria-label="Primary" className="flex flex-col gap-1">
+    <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain pb-2 pr-0.5">
       <button
         type="button"
         onClick={onNewChat}
-        className="flex items-center gap-2.5 rounded-xl bg-white/[0.06] px-3 py-2.5 text-left text-sm font-medium text-neutral-100 hover:bg-white/[0.1]"
+        className="flex items-center gap-2.5 rounded-xl border border-[var(--line)] px-3 py-2.5 text-left text-sm font-medium text-[var(--text-1)] transition-colors hover:border-[var(--line-strong)] hover:bg-white/[0.04]"
       >
         <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
         New chat
       </button>
-      <button
-        type="button"
-        onClick={() => onNavigate('chat')}
-        aria-current={activeView === 'chat' ? 'page' : undefined}
-        className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm ${activeView === 'chat' ? 'bg-white/[0.08] text-neutral-100' : 'text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-200'}`}
-      >
-        <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
-        Conversation
-      </button>
-      <button
-        type="button"
-        onClick={() => onNavigate('library')}
-        aria-current={activeView === 'library' ? 'page' : undefined}
-        className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm ${activeView === 'library' ? 'bg-white/[0.08] text-neutral-100' : 'text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-200'}`}
-      >
-        <BookMarked className="h-4 w-4 shrink-0" aria-hidden="true" />
-        Saved strategies
-      </button>
-
-      <button
-        type="button"
-        id={idPrefix + '-advanced-tools'}
-        aria-expanded={advancedOpen}
-        aria-controls={idPrefix + '-advanced-tools-panel'}
-        onClick={() => onAdvancedOpenChange(!advancedOpen)}
-        className="mt-3 flex items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-neutral-500 hover:text-neutral-300"
-      >
-        <Settings2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        Advanced tools
-        <ChevronDown className={'ml-auto h-3.5 w-3.5 transition-transform ' + (advancedOpen ? 'rotate-180' : '')} aria-hidden="true" />
-      </button>
-      {advancedOpen && (
-        <div id={idPrefix + '-advanced-tools-panel'} role="group" aria-label="Advanced tools" className="space-y-0.5 pl-2">
-          {advanced.map(item => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.view}
-                type="button"
-                onClick={() => onNavigate(item.view)}
-                aria-current={activeView === item.view ? 'page' : undefined}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm ${activeView === item.view ? 'bg-white/[0.08] text-neutral-100' : 'text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-200'}`}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {primaryViews.map(item => {
+        const Icon = item.icon;
+        return (
+          <button
+            key={item.view}
+            type="button"
+            onClick={() => onNavigate(item.view)}
+            aria-current={activeView === item.view ? 'page' : undefined}
+            className={itemClass(activeView === item.view)}
+          >
+            <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {item.label}
+          </button>
+        );
+      })}
+      <div className="mt-auto space-y-1 border-t border-white/8 pt-3">
+        <p className="px-3 text-[11px] text-[var(--text-3)]">Settings</p>
+        <button
+          type="button"
+          onClick={() => onNavigate('settings')}
+          aria-current={activeView === 'settings' ? 'page' : undefined}
+          className={'w-full ' + itemClass(activeView === 'settings')}
+        >
+          <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+          AI providers
+        </button>
+      </div>
     </nav>
   );
 };
 
 /**
- * A quiet, responsive shell. Chat is the product; builder/scanner/analytics live
- * behind an explicit Advanced tools disclosure and remain fully reachable.
+ * A quiet, responsive shell. Chat is the product; the research tools sit in the
+ * rail as equals, and settings stays at the bottom above the data-status footer.
  */
-export const AppShell: React.FC<Props> = ({ activeView, onNavigate, onNewChat, dataMode, children, footer }) => {
+export const AppShell: React.FC<Props> = ({ activeView, onNavigate, onNewChat, dataMode, liveQuotes, children, footer }) => {
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [drawerAdvancedOpen, setDrawerAdvancedOpen] = useState(false);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -169,6 +150,26 @@ export const AppShell: React.FC<Props> = ({ activeView, onNavigate, onNewChat, d
       ? 'text-amber-300/80'
       : 'text-neutral-500';
 
+  const live = dataMode === 'real' && liveQuotes?.connected === true;
+  // Before the first quote result we know nothing about the broker: do not claim
+  // "delayed, not live", which reads as a settled statement about the data.
+  const checkingQuotes = dataMode === 'real' && liveQuotes?.loading === true && !live;
+  // A failed check is not "delayed daily data"; never claim a source that did not answer.
+  const quotesFailed = dataMode === 'real' && liveQuotes?.failed === true && !live && !checkingQuotes;
+  const liveProvider = liveQuotes?.provider === 'angel' ? 'Angel One' : 'broker';
+  const statusFooter = live ? (
+    <p className="flex items-center gap-1.5 text-[11px] leading-4 text-emerald-300/90">
+      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+      Live quotes · {liveProvider}
+    </p>
+  ) : checkingQuotes ? (
+    <p role="status" className="text-[11px] leading-4 text-neutral-400">Checking quotes…</p>
+  ) : quotesFailed ? (
+    <p role="status" className="text-[11px] leading-4 text-[#f5d383]">Quotes unavailable · retrying</p>
+  ) : (
+    <p className={`text-[11px] leading-4 ${modeTone}`}>{dataModeCopy[dataMode]}</p>
+  );
+
   return (
     <div className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-[#101012] text-neutral-200">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-white/8 px-3 lg:hidden">
@@ -186,32 +187,29 @@ export const AppShell: React.FC<Props> = ({ activeView, onNavigate, onNewChat, d
         <button type="button" onClick={() => navigate('chat')} className="text-sm font-semibold tracking-tight text-neutral-100">
           Stragy
         </button>
-        <span className="ml-auto text-[11px] text-neutral-500">{viewLabel[activeView]}</span>
-        <button type="button" onClick={newChat} className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-neutral-300 hover:bg-white/5">
-          New chat
-        </button>
+        <div className="ml-auto flex items-center gap-2">
+          {activeView !== 'chat' && <span className="text-[11px] text-[var(--text-3)]">{viewLabel[activeView]}</span>}
+          <button type="button" onClick={newChat} className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-neutral-300 hover:bg-white/5">
+            New chat
+          </button>
+        </div>
       </header>
 
       <div className="flex min-h-0 flex-1">
         <aside aria-label="Workspace navigation" className="hidden w-60 shrink-0 flex-col border-r border-white/8 bg-[#131315] px-3 py-4 lg:flex">
           <button type="button" onClick={() => navigate('chat')} className="mb-6 flex items-center gap-2 px-2 text-left">
             <span aria-hidden="true" className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-[13px] font-semibold text-neutral-100">S</span>
-            <span>
-              <span className="block text-sm font-semibold tracking-tight text-neutral-100">Stragy</span>
-              <span className="block text-[10px] uppercase tracking-[0.18em] text-neutral-500">Research chat</span>
-            </span>
+            <span className="text-sm font-semibold tracking-tight text-neutral-100">Stragy</span>
           </button>
           <NavItems
             activeView={activeView}
             onNavigate={navigate}
             onNewChat={newChat}
-            advancedOpen={advancedOpen}
-            onAdvancedOpenChange={setAdvancedOpen}
-            idPrefix="desktop"
           />
-          <div className="mt-auto space-y-3 px-2 pt-6">
-            <p className={`text-[11px] leading-4 ${modeTone}`}>{dataModeCopy[dataMode]}</p>
-            {footer && <div className="text-[11px] leading-4 text-neutral-500">{footer}</div>}
+          <div className="mt-auto space-y-2 px-2 pt-6">
+            {statusFooter}
+            <p className="text-[10px] leading-4 text-[var(--text-3)]">Backtests use daily bars</p>
+            {footer && <div className="text-[11px] leading-4 text-[var(--text-3)]">{footer}</div>}
           </div>
         </aside>
 
@@ -241,12 +239,10 @@ export const AppShell: React.FC<Props> = ({ activeView, onNavigate, onNewChat, d
               activeView={activeView}
               onNavigate={navigate}
               onNewChat={newChat}
-              advancedOpen={drawerAdvancedOpen}
-              onAdvancedOpenChange={setDrawerAdvancedOpen}
-              idPrefix="mobile"
             />
-            <div className="mt-auto space-y-2 pt-6 text-[11px] text-neutral-500">
-              <p className={modeTone}>{dataModeCopy[dataMode]}</p>
+            <div className="shrink-0 space-y-2 border-t border-white/8 pt-3 text-[11px] text-[var(--text-3)]">
+              {statusFooter}
+              <p className="text-[10px] leading-4 text-[var(--text-3)]">Backtests use daily bars</p>
               {footer}
             </div>
           </div>

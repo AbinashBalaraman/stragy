@@ -24,11 +24,23 @@ const trend = z.object({
   date: date.optional(), formattedDate: z.string().optional(), timestamp: finite.optional(),
 });
 const trends = z.array(trend).max(2500);
-const membership = z.object({ requested: count, unmapped: z.array(z.object({ ticker: z.string(), reason: z.string() })), source: z.string(), observedAt: z.string(), asOf: z.string().optional(), freshness: z.string(), warnings: z.array(z.string()) });
+const membership = z.object({
+  requested: count,
+  unmapped: z.array(z.object({ ticker: z.string(), reason: z.string() })),
+  source: z.string(), observedAt: z.string(), asOf: z.string().optional(), freshness: z.string(), warnings: z.array(z.string()),
+  basis: z.enum(['official-feed', 'bundled-catalog', 'none']).optional(),
+  verified: z.boolean().optional(),
+  available: count.optional(), selected: count.optional(), cap: count.optional(), truncated: z.boolean().optional(),
+  order: z.string().optional(),
+  role: z.enum(['official-membership', 'configured-catalog', 'benchmark-only']).optional(),
+  unavailableReason: z.string().optional(), recommendations: z.array(z.string()).optional(),
+});
 const observationDates = z.object({ earliest: date, latest: date, staleSymbols: count });
 const coverageStatus = z.enum(['complete', 'partial', 'unavailable']);
+const deadline = z.object({ budgetMs: count, reached: z.boolean(), truncated: z.boolean(), elapsedMs: count });
+const progress = z.object({ processed: count, total: count, stage: z.string() });
 const movers = z.object({
-  universe: z.string().optional(), asOfDate: date, formattedDate: z.string(), isHistorical: z.boolean().optional(),
+  universe: z.string().optional(), asOfDate: date.nullable(), formattedDate: z.string(), isHistorical: z.boolean().optional(),
   availableTradingSessions: z.array(z.object({ date, label: z.string(), isLatest: z.boolean() })).optional(),
   totalFilteredCount: count.optional(), topGainers: trends, topLosers: trends, volumeShockers: trends,
   nearFiftyTwoWeekHigh: trends, nearFiftyTwoWeekLow: trends,
@@ -41,20 +53,33 @@ export const MarketSnapshotResultSchema = z.object({
   provenance: provenance.optional(), coverage: z.object({ requested: count, succeeded: count, unavailable: count }),
   sourceCoverage: z.record(z.string(), count), universe: z.string(), requestedDate: date.optional(), mode: z.enum(['demo', 'real']),
   membership: membership.optional(), observationDates: observationDates.optional(), status: coverageStatus.optional(), warnings: z.array(z.string()).optional(),
+  statusReason: z.string().optional(), recommendations: z.array(z.string()).optional(), retryable: z.boolean().optional(),
+  deadline: deadline.optional(), progress: progress.optional(),
 }).superRefine((value, ctx) => {
   if (value.coverage.succeeded !== value.trends.length || value.coverage.unavailable !== value.errors.length || value.coverage.succeeded + value.coverage.unavailable !== value.coverage.requested)
     ctx.addIssue({ code: 'custom', message: 'Market coverage does not reconcile' });
   if (Object.values(value.sourceCoverage).reduce((sum, n) => sum + n, 0) !== value.coverage.succeeded)
     ctx.addIssue({ code: 'custom', message: 'Market source coverage does not reconcile' });
 });
+/**
+ * A diagnostic value is null when the referenced series genuinely has no value
+ * at that bar (for example an RSI trendline with no anchored peaks yet). Null is
+ * honest "unknown", never a fabricated number.
+ */
+const scanValue = finite.nullable();
+const scanRule = z.object({ rule: z.string(), ruleIndex: count.optional(), actualLeft: scanValue, actualRight: scanValue, matchedIndex: count.optional(), matchedDate: date.optional(), currentActualLeft: scanValue.optional(), currentActualRight: scanValue.optional() });
+const scanMatch = z.object({
+  symbolId: count.positive(), ticker: z.string(), name: z.string(), sector: z.string(), lastDate: date,
+  lastClose: finite.positive(), currency: z.literal('INR').optional(), changePercent: finite,
+  score: z.number().min(0).max(1).optional(),
+  matchedRules: z.array(scanRule),
+  unmatchedRules: z.array(scanRule).optional(),
+  indicatorValues: z.record(z.string(), finite), provenance,
+});
 export const ScanResultSchema = z.object({
   universe: z.string(), scanned: count, matched: count, scannedAt: z.string().min(1), dataSource: z.string(),
-  matches: z.array(z.object({
-    symbolId: count.positive(), ticker: z.string(), name: z.string(), sector: z.string(), lastDate: date,
-    lastClose: finite.positive(), changePercent: finite,
-    matchedRules: z.array(z.object({ rule: z.string(), actualLeft: finite, actualRight: finite, matchedIndex: count.optional(), matchedDate: date.optional(), currentActualLeft: finite.optional(), currentActualRight: finite.optional() })),
-    indicatorValues: z.record(z.string(), finite), provenance,
-  })).max(500),
+  matches: z.array(scanMatch).max(500),
+  nearMatches: z.array(scanMatch).max(10).optional(),
   requested: count, attempted: count, succeeded: count, unavailable: count, failed: count,
   asOf: date.optional(), offset: count, limit: count.min(1).max(500),
   errors: z.array(z.object({ symbolId: count, code: z.string(), message: z.string(), ticker: z.string().optional() })).max(2500),

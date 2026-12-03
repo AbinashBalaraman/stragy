@@ -1,12 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
-  applyStrategyEdit, getAIStatus, handleAIChat, optimizeStrategyForProfitability, parseStrategyPrompt, resolveSymbolFromPrompt,
+  applyStrategyEdit, getAIStatus, optimizeStrategyForProfitability, parseStrategyPrompt, resolveSymbolFromPrompt,
   StrategyValidationError,
 } from '../../server/ai/copilot';
-import { createRequestBudget } from '../../server/ai/provider';
-import { fakeBacktest, fakeResponse, openAIBody, READY_ENV, recordingFetch, validStrategy } from '../../server/ai/testFixtures';
+import { fakeBacktest, validStrategy } from '../../server/ai/testFixtures';
 import { getSymbolByTicker } from '../../shared/data/symbols';
 
+// The first-version free-form chat (handleAIChat and its route) was removed in
+// Round 12: the OpenCode engine is the only chat. These tests cover the draft,
+// edit and status helpers the remaining routes still import.
 const none = { env: { AI_PROVIDER: 'none' } };
 
 describe('optimizer is a validated proposal generator', () => {
@@ -75,63 +77,6 @@ describe('parseStrategyPrompt', () => {
   it('unknown prompt returns no variations rather than inventing a strategy', async () => {
     const r = await parseStrategyPrompt('qwertyuiop zzz', 1, none);
     expect(r.variations).toEqual([]);
-  });
-});
-
-describe('handleAIChat', () => {
-  it('provider none: honest reply, no fetch, not connected', async () => {
-    const f = recordingFetch(() => fakeResponse({}));
-    const r = await handleAIChat({ message: 'what is the weather and tell me a joke' }, { ...none, fetch: f });
-    expect(f.calls).toHaveLength(0);
-    expect(r.aiConnected).toBe(false);
-    expect(r.providerUsed).toBe('local_heuristic');
-    expect(r.reply).toMatch(/disabled/i);
-  });
-
-  it('ready provider: exactly one request for plain chat, labelled with provider:model', async () => {
-    const f = recordingFetch(() => fakeResponse({ body: openAIBody('Hello there') }));
-    const r = await handleAIChat({ message: 'explain ATR', history: [{ role: 'user', text: 'hi' }] }, { env: { ...READY_ENV }, fetch: f, budget: createRequestBudget() });
-    expect(f.calls).toHaveLength(1);
-    expect(r).toMatchObject({ reply: 'Hello there', providerUsed: 'openai:gpt-test', aiConnected: true, method: 'external_ai' });
-  });
-
-  it('ready provider failing does not silently become local or another provider', async () => {
-    const f = recordingFetch(() => fakeResponse({ status: 503 }));
-    const r = await handleAIChat({ message: 'explain ATR' }, { env: { ...READY_ENV, GEMINI_API_KEY: 'gem-other-key-7777' }, fetch: f, budget: createRequestBudget() });
-    expect(f.calls).toHaveLength(1);
-    expect(new URL(f.calls[0].url).host).toBe('api.openai.com');
-    expect(r.aiConnected).toBe(false);
-    expect(r.providerUsed).toBe('openai:gpt-test');
-    expect(r.reply).toMatch(/failed/);
-  });
-
-  it('optimization intent uses local sweep only, makes zero network calls, and never suggests auto-run', async () => {
-    const f = recordingFetch(() => fakeResponse({}));
-    const r = await handleAIChat({ message: 'optimize this strategy', currentStrategy: validStrategy(), originatingRevision: 3 }, { env: { ...READY_ENV }, fetch: f, backtest: fakeBacktest });
-    expect(f.calls).toHaveLength(0);
-    expect(r.method).toBe('parameter_sweep');
-    expect(r.suggestedAction).toBeUndefined();
-    expect(r.proposal).toMatchObject({ originatingRevision: 3, method: 'parameter_sweep', applied: false, executes: false });
-  });
-
-  it('ordinary text containing ordinals/phrases does not select or run anything', async () => {
-    const r = await handleAIChat({ message: 'first explain the risk', currentStrategy: validStrategy() }, none);
-    expect(r.suggestedAction).toBeUndefined();
-    expect(r.suggestedStrategy).toBeUndefined();
-  });
-
-  it('oversized history is bounded before reaching the provider', async () => {
-    const f = recordingFetch(() => fakeResponse({ body: openAIBody('ok') }));
-    const history = Array.from({ length: 200 }, () => ({ role: 'user' as const, text: 'q'.repeat(10_000) }));
-    await handleAIChat({ message: 'explain ATR', history }, { env: { ...READY_ENV }, fetch: f, budget: createRequestBudget() });
-    expect(f.calls[0].init.body.length).toBeLessThan(40_000);
-  });
-
-  it('invalid current strategy is refused without repair or network', async () => {
-    const f = recordingFetch(() => fakeResponse({}));
-    const r = await handleAIChat({ message: 'optimize', currentStrategy: { name: 'x' } as any }, { env: { ...READY_ENV }, fetch: f });
-    expect(f.calls).toHaveLength(0);
-    expect(r.reply).toMatch(/not valid/);
   });
 });
 

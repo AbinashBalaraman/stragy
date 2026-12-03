@@ -1,7 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { StrategyAST, StockTrendData, MarketMoversData } from '../../shared/strategy/types';
-import { requestMarketSnapshot, requestScan } from '../../client/api';
+import { StrategyAST, StockTrendData, MarketMoversData, type RuleNode, type SymbolMeta } from '../../shared/strategy/types';
+import { plainRule } from '../../client/plainRules';
+import { PrefillNote } from '../common/PrefillNote';
+import { DataTable, type DataColumn } from '../common/DataTable';
+import type { ScannerPrefill } from '../../shared/contracts/featureRegistry';
+import { requestMarketSnapshot, requestScan, checkMarketJob, cancelResearchJob, type ResearchJobProgress, type MarketSnapshotResult } from '../../client/api';
+import { marketLoadingMessage } from './marketLoading';
+import { useLiveQuotes, formatLivePrice, formatLiveChange, liveQuoteTime, liveQuoteTimeTitle, type LiveQuote } from '../../client/liveQuotes';
 import { actualDataCutoff, scannerContextKey, ScannerRequestOwner } from './scannerRequestContext';
+import { UNIVERSE_OPTIONS } from '../../shared/data/symbols';
 import { OptionChainScanner } from './OptionChainScanner';
 import { VolumeProfileScanner } from './VolumeProfileScanner';
 import { GttBracketCalculator } from './GttBracketCalculator';
@@ -13,7 +20,6 @@ import {
   CheckCircle2,
   TrendingUp,
   TrendingDown,
-  ArrowRight,
   Zap,
   Activity,
   Flame,
@@ -26,8 +32,7 @@ import {
   Clock,
   Sparkles,
   Info,
-  ChevronLeft,
-  ChevronRight,
+  ChevronDown,
   TrendingUpDown,
   Compass,
   FileCode2,
@@ -53,9 +58,198 @@ function priceDataLabel(data: unknown): string {
   return 'Price source not reported; observed coverage unverified';
 }
 
+const SOURCE_LABELS: Record<string, string> = {
+  YAHOO_PUBLIC_CHART: 'Yahoo public chart',
+  PROVENANCE_PER_SYMBOL: 'per-symbol provenance',
+  ANGEL_SMARTAPI: 'Angel One SmartAPI',
+  DEMO_MODEL: 'Demo model',
+  DETERMINISTIC_DEMO_V1: 'Deterministic demo model',
+};
+
+/** Human-readable source coverage. Raw JSON never reaches the banner. */
+function sourceSummary(coverage?: Record<string, number>): string {
+  const entries = Object.entries(coverage ?? {}).filter(([, count]) => count > 0);
+  if (!entries.length) return 'Source: not reported';
+  const labels = entries.map(([source, count]) => (SOURCE_LABELS[source] ?? source.toLowerCase().replace(/_/g, ' ')) + ' (' + count + ')');
+  return (entries.length === 1 ? 'Source: ' : 'Sources: ') + labels.join(', ');
+}
+
+/** Compact volume or a plain value for evidence lines. */
+function compactEvidence(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'unavailable';
+  const absolute = Math.abs(value);
+  if (absolute >= 1e7) return (value / 1e7).toLocaleString('en-IN', { maximumFractionDigits: 2 }) + ' Cr';
+  if (absolute >= 1e5) return (value / 1e5).toLocaleString('en-IN', { maximumFractionDigits: 2 }) + ' L';
+  return scannerNumber(value);
+}
+
+/** Price rules show ₹, volume rules compact, oscillators plain. */
+function evidenceFormatter(rule: RuleNode | undefined, indicators: StrategyAST['indicators']) {
+  const right = rule?.rightIndicator ? indicators.find(indicator => indicator.id === rule.rightIndicator) : undefined;
+  const volume = rule?.leftIndicator === 'volume' || rule?.rightIndicator === 'volume' || right?.type === 'VOLUME_SMA';
+  const priceSeries = new Set(['close', 'open', 'high', 'low']);
+  const price = !volume && !!rule && (priceSeries.has(rule.leftIndicator) || (!!right && ['SUPERTREND', 'EMA', 'SMA', 'ATR', 'BBANDS'].includes(right.type)));
+  return (value: number | null | undefined): string => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return 'unavailable';
+    if (volume) return compactEvidence(value);
+    if (price) return '₹' + value.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return scannerNumber(value);
+  };
+}
+
+/** "Angel One daily bars", "Yahoo public daily bars" — never a raw source code. */
+function scanSourceLine(result: { sourceCoverage?: Record<string, number>; dataSource?: string }): string {
+  const entries = Object.entries(result.sourceCoverage ?? {}).filter(([, count]) => count > 0);
+  const source = entries[0]?.[0] ?? result.dataSource ?? '';
+  if (/angel/i.test(source)) return 'Angel One daily bars';
+  if (/yahoo/i.test(source)) return 'Yahoo public daily bars';
+  if (/demo/i.test(source)) return 'Demo daily bars';
+  return 'Daily bars';
+}
+
+/** "2026-11-16" -> "16 Nov 2026". */
+function fullDay(iso: string | null | undefined): string {
+  if (!iso) return 'session unavailable';
+  const date = new Date(iso + 'T00:00:00Z');
+  return Number.isFinite(date.getTime())
+    ? date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })
+    : iso;
+}
+
+/** Compact left-aligned unavailable state; normal scanner surface, no dashed box. */
+function ScannerUnavailablePanel({ title, why, actionLabel, onAction }: {
+  title: string; why: string; actionLabel: string; onAction: () => void;
+}) {
+  return (
+    <section role="status" className="rounded-[var(--r-card)] border border-[var(--line)] bg-[var(--surface-1)] p-4 sm:p-5">
+      <h3 className="text-sm font-medium text-[var(--text-1)]">{title}</h3>
+      <p className="mt-1 max-w-2xl text-xs leading-5 text-[var(--text-3)]">{why}</p>
+      <button
+        type="button"
+        onClick={onAction}
+        className="mt-3 inline-flex min-h-11 items-center rounded-[var(--r-btn)] border border-[var(--line)] px-3 py-1.5 text-xs text-[var(--text-2)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--text-1)] sm:min-h-8"
+      >
+        {actionLabel}
+      </button>
+    </section>
+  );
+}
+
+/** "2026-11-16" -> "16 Nov"; never an ambiguous MM-DD. */
+function shortDay(iso: string | null | undefined): string {
+  if (!iso) return 'the latest session';
+  const formatted = iso.match(/^(\d{1,2}) ([A-Za-z]{3}) (\d{4})$/);
+  if (formatted) return formatted[1].padStart(2, '0') + ' ' + formatted[2];
+  const date = new Date(iso + 'T00:00:00Z');
+  return Number.isFinite(date.getTime())
+    ? date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' })
+    : iso;
+}
+
+const istClock = (value: string | null | undefined): string | null => {
+  if (!value) return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  return date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' });
+};
+
+/** Row-level quote meta: the full line when it adds numbers, a time-only tag when it repeats the EOD close. */
+/** A row only repeats the live overlay when it differs from the EOD close the row already shows. */
+const QuoteMeta: React.FC<{ quote: LiveQuote; eodClose?: number; className?: string }> = ({ quote, eodClose, className = '' }) => {
+  const sameAsClose = typeof eodClose === 'number' && Math.abs(quote.ltp - eodClose) < 0.005;
+  if (sameAsClose) return null;
+  return <LiveQuoteLine quote={quote} eodClose={eodClose} className={className} />;
+};
+
+const LiveQuoteLine: React.FC<{ quote: LiveQuote; eodClose?: number; className?: string }> = ({ quote, eodClose, className = '' }) => {
+  const sameAsClose = typeof eodClose === 'number' && Math.abs(quote.ltp - eodClose) < 0.005;
+  // "After close" is only evidence when the EXCHANGE timestamp says so; the
+  // broker fetch time must never relabel an unverified quote as a close feed.
+  const exchangeClock = istClock(quote.exchangeTimestamp);
+  const afterClose = exchangeClock !== null && exchangeClock >= '15:30';
+  const clock = exchangeClock ?? istClock(quote.fetchedAt);
+  const closeFeed = sameAsClose || afterClose;
+  // The server marks delay 'unknown' when the exchange timestamp is missing
+  // or stale; such a quote must never wear the green Live badge.
+  const unverified = !closeFeed && quote.delay === 'unknown';
+  const badgeClass = closeFeed
+    ? 'border-sky-400/25 bg-sky-400/10 text-sky-200'
+    : unverified
+      ? 'border-amber-400/25 bg-amber-400/10 text-amber-200'
+      : 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300';
+  const dotClass = closeFeed ? 'bg-sky-400' : unverified ? 'bg-amber-400' : 'bg-emerald-400';
+  return (
+    <div className={'flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] ' + className} title={liveQuoteTimeTitle(quote)}>
+      <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] font-semibold ${badgeClass}`}>
+        <span aria-hidden="true" className={`h-1 w-1 rounded-full ${dotClass}`} />
+        {closeFeed ? 'Close (live feed)' : unverified ? 'Unverified freshness' : 'Live'}
+      </span>
+      <span className="st-tnum font-semibold text-white">{formatLivePrice(quote.ltp)}</span>
+      <span className={`st-tnum font-semibold ${quote.changePercent >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+        {formatLiveChange(quote.changePercent)}
+      </span>
+      <span className="st-tnum text-[var(--text-3)]">{liveQuoteTime(quote)}</span>
+    </div>
+  );
+};
+
+const scannerNumber = (value: number | null | undefined, digits = 2): string =>
+  typeof value === 'number' && Number.isFinite(value)
+    ? value.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+    : 'Unavailable';
+const scannerPrice = (value: number | null | undefined): string => {
+  const text = scannerNumber(value, 2);
+  return text === 'Unavailable' ? text : '₹' + text;
+};
+const scannerPercent = (value: number | null | undefined, digits = 2): string =>
+  typeof value === 'number' && Number.isFinite(value) ? (value > 0 ? '+' : '') + value.toFixed(digits) + '%' : 'Unavailable';
+const scannerMultiple = (value: number | null | undefined, digits = 1): string =>
+  typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) + 'x' : 'Unavailable';
+const scannerDateTime = (value: string | null | undefined): string => {
+  if (!value) return 'time unavailable';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return 'time unavailable';
+  return date.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) + ' IST';
+};
+
+const ScannerLoadingState: React.FC<{
+  message: string;
+  slow: boolean;
+  onCancel: () => void;
+  onRetry: () => void;
+}> = ({ message, slow, onCancel, onRetry }) => (
+  <div role="status" aria-live="polite" className="rounded-[var(--r-card)] border border-[var(--line)] bg-[var(--surface-1)] p-4 sm:p-5">
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0">
+        <p className="text-sm text-[var(--text-1)]">{message}</p>
+        <p className="mt-1 text-xs text-[var(--text-3)]">No partial rankings are shown while prices load.</p>
+        {slow && <p className="mt-1 text-[11px] leading-5 text-[var(--text-3)]">Still loading after 90 seconds. Retry the snapshot, or cancel and try another universe.</p>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {slow && (
+          <button type="button" onClick={onRetry} className="inline-flex min-h-11 items-center rounded-[var(--r-btn)] border border-[var(--line)] px-3 py-1.5 text-xs text-[var(--text-2)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--text-1)] sm:min-h-8">
+            Retry snapshot
+          </button>
+        )}
+        <button type="button" onClick={onCancel} className="inline-flex min-h-11 items-center rounded-[var(--r-btn)] px-3 py-1.5 text-xs text-[var(--text-3)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] sm:min-h-8">
+          Cancel load
+        </button>
+      </div>
+    </div>
+  </div>
+);
+
 interface MarketScannerViewProps {
   strategy: StrategyAST;
+  /** Local instrument catalog, used to name an unpriced symbol by ticker. */
+  symbols?: SymbolMeta[];
   onSelectStockAndBacktest: (symbolId: number, asOf: string) => void;
+  /** A validated setup handed over by chat or another feature. */
+  prefill?: ScannerPrefill | null;
+  onPrefillDismiss?: () => void;
+  /** Remembered universe from user preferences. */
+  initialUniverse?: MarketUniverseType;
+  onUniverseChange?: (universe: MarketUniverseType) => void;
 }
 
 export type MarketUniverseType =
@@ -79,27 +273,41 @@ interface UniverseConfig {
   category: 'Exchange' | 'Benchmark & Sector Indices' | 'All';
   description: string;
   badge: string;
-  icon: string;
 }
 
 export const UNIVERSE_LIST: UniverseConfig[] = [
-  { id: 'ALL', label: 'All configured markets (NSE + BSE)', shortLabel: 'All (NSE+BSE)', category: 'All', description: 'Configured NSE/BSE universe; current membership and partial data coverage', badge: 'NSE + BSE', icon: '🌐' },
-  { id: 'NSE', label: 'Configured NSE Stocks', shortLabel: 'NSE universe', category: 'Exchange', description: 'Configured National Stock Exchange equities; partial coverage', badge: 'NSE', icon: '📈' },
-  { id: 'BSE', label: 'All BSE Stocks (SENSEX & Large-Caps)', shortLabel: 'All BSE', category: 'Exchange', description: 'Bombay Stock Exchange (BSE) listed equities', badge: 'BSE', icon: '🏛️' },
-  { id: 'NIFTY_50', label: 'Configured NIFTY 50-labelled pool', shortLabel: 'NIFTY 50', category: 'Benchmark & Sector Indices', description: 'Bounded configured pool; current NIFTY 50 membership and count are unverified', badge: 'NIFTY 50', icon: '💎' },
-  { id: 'BANK_NIFTY', label: 'Bank NIFTY', shortLabel: 'Bank Nifty', category: 'Benchmark & Sector Indices', description: 'Leading private and PSU banking giants', badge: 'BANK', icon: '🏦' },
-  { id: 'NIFTY_IT', label: 'NIFTY IT', shortLabel: 'NIFTY IT', category: 'Benchmark & Sector Indices', description: 'Top technology & software exporters', badge: 'IT', icon: '💻' },
-  { id: 'NIFTY_AUTO', label: 'NIFTY Auto', shortLabel: 'NIFTY Auto', category: 'Benchmark & Sector Indices', description: 'Leading automotive, 2-wheeler, EV & commercial vehicle OEMs', badge: 'AUTO', icon: '🚗' },
-  { id: 'NIFTY_PHARMA', label: 'NIFTY Pharma', shortLabel: 'NIFTY Pharma', category: 'Benchmark & Sector Indices', description: 'Top pharmaceutical & healthcare leaders', badge: 'PHARMA', icon: '💊' },
-  { id: 'NIFTY_METAL', label: 'NIFTY Metal', shortLabel: 'NIFTY Metal', category: 'Benchmark & Sector Indices', description: 'Steel, aluminium, mining & base metal companies', badge: 'METAL', icon: '⛏️' },
-  { id: 'NIFTY_FMCG', label: 'NIFTY FMCG', shortLabel: 'NIFTY FMCG', category: 'Benchmark & Sector Indices', description: 'Fast-moving consumer goods & household staples', badge: 'FMCG', icon: '🛒' },
-  { id: 'BSE_SENSEX', label: 'BSE SENSEX 30', shortLabel: 'BSE Sensex', category: 'Benchmark & Sector Indices', description: 'BSE flagship 30 well-established companies', badge: 'SENSEX', icon: '🏢' },
-  { id: 'POPULAR_INDICES', label: 'Popular Indices', shortLabel: 'Major Indices', category: 'Benchmark & Sector Indices', description: 'All major benchmark & sectoral market indices (^NSEI, ^NSEBANK, ^BSESN, etc.)', badge: 'INDICES', icon: '📊' }
+  { id: 'ALL', label: 'All configured markets (NSE + BSE)', shortLabel: 'All (NSE+BSE)', category: 'All', description: 'Configured NSE/BSE universe; current membership and partial data coverage', badge: 'NSE + BSE' },
+  { id: 'NSE', label: 'Configured NSE Stocks', shortLabel: 'NSE universe', category: 'Exchange', description: 'Configured National Stock Exchange equities; partial coverage', badge: 'NSE' },
+  { id: 'BSE', label: 'All BSE Stocks (SENSEX & Large-Caps)', shortLabel: 'All BSE', category: 'Exchange', description: 'Bombay Stock Exchange (BSE) listed equities', badge: 'BSE' },
+  { id: 'NIFTY_50', label: 'Configured NIFTY 50-labelled pool', shortLabel: 'Nifty 50', category: 'Benchmark & Sector Indices', description: 'Bounded configured pool; current NIFTY 50 membership and count are unverified', badge: 'NIFTY 50' },
+  { id: 'BANK_NIFTY', label: 'Bank NIFTY', shortLabel: 'Bank Nifty', category: 'Benchmark & Sector Indices', description: 'Leading private and PSU banking giants', badge: 'BANK' },
+  { id: 'NIFTY_IT', label: 'NIFTY IT', shortLabel: 'NIFTY IT', category: 'Benchmark & Sector Indices', description: 'Top technology & software exporters', badge: 'IT' },
+  { id: 'NIFTY_AUTO', label: 'NIFTY Auto', shortLabel: 'NIFTY Auto', category: 'Benchmark & Sector Indices', description: 'Leading automotive, 2-wheeler, EV & commercial vehicle OEMs', badge: 'AUTO' },
+  { id: 'NIFTY_PHARMA', label: 'NIFTY Pharma', shortLabel: 'NIFTY Pharma', category: 'Benchmark & Sector Indices', description: 'Top pharmaceutical & healthcare leaders', badge: 'PHARMA' },
+  { id: 'NIFTY_METAL', label: 'NIFTY Metal', shortLabel: 'NIFTY Metal', category: 'Benchmark & Sector Indices', description: 'Steel, aluminium, mining & base metal companies', badge: 'METAL' },
+  { id: 'NIFTY_FMCG', label: 'NIFTY FMCG', shortLabel: 'NIFTY FMCG', category: 'Benchmark & Sector Indices', description: 'Fast-moving consumer goods & household staples', badge: 'FMCG' },
+  { id: 'BSE_SENSEX', label: 'BSE SENSEX 30', shortLabel: 'BSE Sensex', category: 'Benchmark & Sector Indices', description: 'BSE flagship 30 well-established companies', badge: 'SENSEX' },
+  { id: 'POPULAR_INDICES', label: 'Popular Indices', shortLabel: 'Major Indices', category: 'Benchmark & Sector Indices', description: 'All major benchmark & sectoral market indices (^NSEI, ^NSEBANK, ^BSESN, etc.)', badge: 'INDICES' }
 ];
+
+/** Desktop "More" menu: id, full menu label, compact trigger label. */
+const MORE_SECTIONS = [
+  ['derivatives_oi', 'Derivatives OI & PCR', 'Derivatives OI'],
+  ['option_chain', 'Option chain & Greeks', 'Option chain'],
+  ['volume_profile', 'Volume profile & VWAP', 'Volume profile'],
+  ['gtt_bracket', 'GTT bracket & trailing SL', 'GTT bracket'],
+  ['basis_spreads', 'Basis & calendar spreads', 'Basis spreads'],
+  ['breadth_sectors', 'Market breadth & heatmap', 'Market breadth'],
+] as const;
 
 export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   strategy,
-  onSelectStockAndBacktest
+  symbols = [],
+  onSelectStockAndBacktest,
+  prefill: incomingPrefill,
+  onPrefillDismiss,
+  initialUniverse,
+  onUniverseChange
 }) => {
   const [activeTab, setActiveTab] = useState<
     | 'movers'
@@ -113,14 +321,39 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
     | 'trends'
     | 'strategy_matches'
   >('movers');
-  const [selectedUniverse, setSelectedUniverse] = useState<MarketUniverseType>('NIFTY_50');
+  const [selectedUniverse, setSelectedUniverse] = useState<MarketUniverseType>(() =>
+    initialUniverse && UNIVERSE_OPTIONS.some(item => item.id === initialUniverse) ? initialUniverse : 'NIFTY_50');
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [isCalendarModalOpen, setIsCalendarModalOpen] = useState<boolean>(false);
+  const [moreTabsOpen, setMoreTabsOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  // Disclosure hygiene: Escape and outside clicks close the More menu, and
+  // focus returns to the trigger so keyboard users are never orphaned.
+  useEffect(() => {
+    if (!moreTabsOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setMoreTabsOpen(false); moreTriggerRef.current?.focus(); }
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) setMoreTabsOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onPointer);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onPointer);
+    };
+  }, [moreTabsOpen]);
+  const [scanLimit, setScanLimit] = useState(35);
+  const [scanSlow, setScanSlow] = useState(false);
+  const [prefill, setPrefill] = useState<ScannerPrefill | null>(null);
+  const appliedPrefill = useRef<ScannerPrefill | null>(null);
   const [availableTradingDates, setAvailableTradingDates] = useState<TradingSessionDate[]>([]);
+  const [datesLoaded, setDatesLoaded] = useState(false);
+  const [prefillCutoffNotice, setPrefillCutoffNotice] = useState('');
   const [trendFilter, setTrendFilter] = useState<'ALL' | 'BULLISH' | 'OVERSOLD' | 'BREAKOUT' | 'GOLDEN_CROSS'>('ALL');
   const [trendSearchQuery, setTrendSearchQuery] = useState('');
-  const [trendPage, setTrendPage] = useState(1);
-  const TREND_ITEMS_PER_PAGE = 40;
   const [isScanning, setIsScanning] = useState(false);
   const [isLoadingTrends, setIsLoadingTrends] = useState(false);
   const [scanResult, setScanResult] = useState<Awaited<ReturnType<typeof requestScan>> | null>(null);
@@ -140,9 +373,27 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   const [latestDataCutoff, setLatestDataCutoff] = useState('');
   const [scannerError, setScannerError] = useState('');
   const [marketError, setMarketError] = useState('');
+  const [marketProgress, setMarketProgress] = useState<ResearchJobProgress | null>(null);
+  const [marketSlow, setMarketSlow] = useState(false);
+  const [liveSlow, setLiveSlow] = useState(false);
+  const [marketAttempt, setMarketAttempt] = useState(0);
+  const [universeNoData, setUniverseNoData] = useState(false);
+  const [marketDeadline, setMarketDeadline] = useState<{ jobId: string } | null>(null);
+  const [checkingMarket, setCheckingMarket] = useState(false);
+  const [marketCancelled, setMarketCancelled] = useState(false);
+  const [marketCoverage, setMarketCoverage] = useState<{ requested: number; succeeded: number; unavailable: number } | null>(null);
+  const [marketUnavailable, setMarketUnavailable] = useState<Array<{ symbolId: number; ticker?: string }>>([]);
   const [scanError, setScanError] = useState('');
   const [coverageLabel, setCoverageLabel] = useState('Coverage not yet reported');
-  const [dataEvidence,setDataEvidence] = useState<{mode?:'real'|'demo';membership?:Awaited<ReturnType<typeof requestMarketSnapshot>>['membership'];observationDates?:Awaited<ReturnType<typeof requestMarketSnapshot>>['observationDates'];sourceCoverage?:Record<string,number>}|null>(null);
+  const [coverageDetail, setCoverageDetail] = useState('Coverage details not yet reported.');
+  const [dataEvidence,setDataEvidence] = useState<{
+    mode?: 'real' | 'demo';
+    membership?: Awaited<ReturnType<typeof requestMarketSnapshot>>['membership'];
+    observationDates?: Awaited<ReturnType<typeof requestMarketSnapshot>>['observationDates'];
+    sourceCoverage?: Record<string, number>;
+    status?: Awaited<ReturnType<typeof requestMarketSnapshot>>['status'];
+    warnings?: string[];
+  } | null>(null);
   const [priceLabel, setPriceLabel] = useState('Price source not yet reported');
   const [marketEvaluated, setMarketEvaluated] = useState(0);
   const launchBacktest = (symbolId: number, observedDate?: string) => {
@@ -157,9 +408,21 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   // Active universe metadata
   const baseUniverseConfig = UNIVERSE_LIST.find(u => u.id === selectedUniverse) || UNIVERSE_LIST[0];
   const officialMembership = dataEvidence?.mode === 'real' && dataEvidence.membership?.source === 'https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv';
-  const currentUniverseConfig = selectedUniverse === 'NIFTY_50' && officialMembership ? {...baseUniverseConfig,label:'NIFTY 50 (official constituent feed)',description:'Official NSE constituent feed retrieved '+dataEvidence?.membership?.observedAt+'. Historical research uses current constituents and has survivorship bias.'} : baseUniverseConfig;
+  const currentUniverseConfig = selectedUniverse === 'NIFTY_50' && officialMembership ? {...baseUniverseConfig,label:'NIFTY 50 (official constituent feed)',description:'Official NSE constituent feed retrieved '+scannerDateTime(dataEvidence?.membership?.observedAt)+'. Historical research uses current constituents and has survivorship bias.'} : baseUniverseConfig;
+  const coverageShortLabel = !dataEvidence || !marketCoverage
+    ? ''
+    : dataEvidence.status === 'unavailable' || marketCoverage.succeeded === 0
+      ? 'No coverage'
+      : dataEvidence.status === 'partial' || marketCoverage.unavailable > 0
+        ? 'Partial coverage'
+        : 'Complete coverage';
+  const membershipVerified = dataEvidence?.membership?.verified === true
+    || dataEvidence?.membership?.basis === 'official-feed'
+    || officialMembership;
+  const membershipUnverified = Boolean(dataEvidence?.mode === 'real' && !membershipVerified);
 
-  // Fetch available trading session dates on mount
+  // Fetch available trading session dates on mount. A failed load is recorded
+  // (not swallowed) so the hand-off cutoff can be flagged as unverified.
   useEffect(() => {
     const abort = new AbortController();
     fetch('/api/market/dates', { signal: abort.signal })
@@ -168,8 +431,9 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
         if (data && data.success && Array.isArray(data.dates)) {
           setAvailableTradingDates(data.dates);
         }
+        setDatesLoaded(true);
       })
-      .catch(() => {});
+      .catch(() => { setDatesLoaded(true); });
     return () => abort.abort();
   }, []);
 
@@ -181,29 +445,97 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
     }
   };
 
+  const applyMarketSnapshot = (data: MarketSnapshotResult) => {
+    if (data.coverage.succeeded > 0) recordCutoff(data);
+    setTrends(data.trends); setDataEvidence(data);
+    setMovers(data.coverage.succeeded > 0 ? data.movers || null : null);
+    setMarketEvaluated(data.coverage.succeeded);
+    setPriceLabel(priceDataLabel(data));
+    setCoverageLabel(data.coverage ? `Coverage: ${data.coverage.succeeded} of ${data.coverage.requested} symbols` : 'Coverage not reported; current membership, not full exchange coverage');
+    setCoverageDetail(data.coverage ? `${data.coverage.succeeded} of ${data.coverage.requested} symbols evaluated; ${data.coverage.unavailable} unavailable.` : 'Coverage was not reported.');
+    setMarketCoverage(data.coverage ?? null);
+    setMarketUnavailable(data.errors.map(error => ({ symbolId: error.symbolId, ...(error.ticker ? { ticker: error.ticker } : {}) })));
+    if (data.movers?.availableTradingSessions?.length) setAvailableTradingDates(data.movers.availableTradingSessions);
+  };
+
   const fetchMarketData = async () => {
     const ticket = marketOwner.current.begin(contextKey);
+    setMarketAttempt(attempt => attempt + 1);
+    setMarketSlow(false);
+    setUniverseNoData(false);
     setIsLoadingTrends(true);
+    // A superseded "Check again" must not strand its busy flag: this fetch
+    // owns the market lane now, regardless of how the previous check ended.
+    setCheckingMarket(false);
     setMarketError(''); setScannerError('');
+    setMarketProgress(null);
+    setMarketDeadline(null); setMarketCancelled(false);
+    setMarketCoverage(null); setMarketUnavailable([]);
     setTrends([]); setMovers(null); setDataCutoff(''); setMarketEvaluated(0);
     setPriceLabel('Price source not yet reported');
-    setCoverageLabel('Coverage not yet reported');setDataEvidence(null);
+    setCoverageLabel('Coverage not yet reported');setCoverageDetail('Coverage details not yet reported.');setDataEvidence(null);
     try {
-      const data = await requestMarketSnapshot({ universe: selectedUniverse, asOf: selectedDate || undefined }, ticket.signal);
+      const data = await requestMarketSnapshot({ universe: selectedUniverse, asOf: selectedDate || undefined }, ticket.signal, setMarketProgress);
       if (!marketOwner.current.owns(ticket, currentContext.current)) return;
-      if (data.coverage.succeeded > 0) recordCutoff(data);
-      setTrends(data.trends);setDataEvidence(data);
-      setMovers(data.coverage.succeeded > 0 ? data.movers || null : null);
-      setMarketEvaluated(data.coverage.succeeded);
-      setPriceLabel(priceDataLabel(data));
-      setCoverageLabel(data.coverage ? 'Coverage: ' + JSON.stringify(data.coverage) : 'Coverage not reported; current membership, not full exchange coverage');
-      if (data.errors.length) setMarketError('Some market data is unavailable for this context. ' + JSON.stringify(data.errors));
-      if (data.movers?.availableTradingSessions?.length) setAvailableTradingDates(data.movers.availableTradingSessions);
+      applyMarketSnapshot(data);
     } catch (e) {
-      if (marketOwner.current.owns(ticket, currentContext.current)) setMarketError(e instanceof Error ? e.message : 'Market data unavailable');
+      if (!marketOwner.current.owns(ticket, currentContext.current)) return;
+      const failure = e as Error & { code?: string; jobId?: string };
+      if (failure.code === 'CLIENT_DEADLINE' && typeof failure.jobId === 'string') {
+        setMarketDeadline({ jobId: failure.jobId });
+        setMarketError('');
+      } else {
+        const message = e instanceof Error ? e.message : 'Market data unavailable';
+        const failure = e as Error & { code?: string; status?: number };
+        if (selectedUniverse !== 'NIFTY_50' && (
+          /only.*nifty\s*50|verified membership|unsupported universe|no verified data/i.test(message)
+          || /UNIVERSE|MEMBERSHIP|NO_DATA|NO_MEMBERSHIP|UNSUPPORTED/i.test(failure.code ?? '')
+          || failure.status === 422
+        )) {
+          setUniverseNoData(true);
+          setMarketError('');
+        } else {
+          setMarketError(message);
+        }
+      }
     } finally {
       if (marketOwner.current.owns(ticket, currentContext.current)) setIsLoadingTrends(false);
     }
+  };
+
+  const checkMarketAgain = async () => {
+    if (!marketDeadline || checkingMarket) return;
+    // Same ownership discipline as fetchMarketData: a resumed snapshot from
+    // the old universe/date must never land under a new context header.
+    const ticket = marketOwner.current.begin(contextKey);
+    setCheckingMarket(true);
+    try {
+      const resumed = await checkMarketJob(marketDeadline.jobId, ticket.signal);
+      if (!marketOwner.current.owns(ticket, currentContext.current)) return;
+      if (resumed.state === 'done') {
+        applyMarketSnapshot(resumed.result);
+        setMarketDeadline(null);
+        setMarketError('');
+      }
+    } catch (e) {
+      if (!marketOwner.current.owns(ticket, currentContext.current)) return;
+      const failure = e as Error & { status?: number };
+      setMarketDeadline(null);
+      setMarketError(failure.status === 404
+        ? 'The server restarted and the market load was lost. Try again.'
+        : (e instanceof Error ? e.message : 'Market data unavailable'));
+    } finally {
+      if (marketOwner.current.owns(ticket, currentContext.current)) setCheckingMarket(false);
+    }
+  };
+
+  const cancelMarketCheck = async () => {
+    if (!marketDeadline) return;
+    const jobId = marketDeadline.jobId;
+    setMarketDeadline(null);
+    setMarketCancelled(true);
+    setMarketError('');
+    await cancelResearchJob(jobId);
   };
 
   const runScan = async () => {
@@ -211,14 +543,15 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
     setIsScanning(true);
     setScanError(''); setScannerError(''); setScanResult(null); setDataCutoff('');
     setPriceLabel('Price source not yet reported');
-    setCoverageLabel('Coverage not yet reported');setDataEvidence(null);
+    setCoverageLabel('Coverage not yet reported');setCoverageDetail('Coverage details not yet reported.');setDataEvidence(null);
     try {
-      const data = await requestScan({ universe: selectedUniverse, strategy, limit: 35, asOf: selectedDate || undefined }, ticket.signal);
+      const data = await requestScan({ universe: selectedUniverse, strategy, limit: scanLimit, asOf: selectedDate || undefined }, ticket.signal);
       if (!scanOwner.current.owns(ticket, currentContext.current)) return;
       setScanResult(data);setDataEvidence(data);
       setPriceLabel(priceDataLabel(data));
       if (data.succeeded > 0) recordCutoff(data);
-      setCoverageLabel(`Evaluated: ${data.succeeded}; unavailable: ${data.unavailable}; failed: ${data.failed}. Source coverage: ${JSON.stringify(data.sourceCoverage)}`);
+      setCoverageLabel(`Coverage: ${data.succeeded} of ${data.requested} symbols`);
+      setCoverageDetail(`${data.succeeded} of ${data.requested} evaluated; ${data.unavailable} unavailable; ${data.failed} failed.`);
     } catch (e) {
       if (scanOwner.current.owns(ticket, currentContext.current)) setScanError(e instanceof Error ? e.message : 'Scan unavailable');
     } finally {
@@ -226,12 +559,61 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
     }
   };
 
+  // A cold Angel scan is rate-limited; say so after 30s instead of looking stuck.
+  useEffect(() => {
+    if (!isScanning) { setScanSlow(false); return; }
+    const timer = setTimeout(() => setScanSlow(true), 30_000);
+    return () => clearTimeout(timer);
+  }, [isScanning]);
+
+  // A cold snapshot can run for minutes. After 90s offer an explicit retry.
+  useEffect(() => {
+    if (!isLoadingTrends) { setMarketSlow(false); return; }
+    const timer = setTimeout(() => setMarketSlow(true), 90_000);
+    // jsdom keeps Node timers alive; this is a no-op in browsers.
+    (timer as unknown as { unref?: () => void }).unref?.();
+    return () => clearTimeout(timer);
+  }, [isLoadingTrends, marketAttempt]);
+
+  // The market snapshot can also take longer than ten seconds on a cold cache.
+  // A chat hand-off fills the universe, cutoff and scan size, then opens the matches.
+  useEffect(() => {
+    if (!incomingPrefill || appliedPrefill.current === incomingPrefill) return;
+    appliedPrefill.current = incomingPrefill;
+    setPrefill(incomingPrefill);
+    if (UNIVERSE_OPTIONS.some(item => item.id === incomingPrefill.universe)) setSelectedUniverse(incomingPrefill.universe as MarketUniverseType);
+    setScanLimit(incomingPrefill.limit);
+    setActiveTab('strategy_matches');
+  }, [incomingPrefill]);
+
+  // Apply the hand-off cutoff once the session list can confirm it is an
+  // observed date. When confirmation is impossible, say so instead of
+  // silently scanning a different session than chat requested.
+  useEffect(() => {
+    if (!prefill) return;
+    if (!prefill.asOf) { setSelectedDate(''); setPrefillCutoffNotice(''); return; }
+    if (!availableTradingDates.length) {
+      if (!datesLoaded) return;
+      setSelectedDate(prefill.asOf);
+      setPrefillCutoffNotice(`The session calendar could not be loaded, so the requested cutoff ${prefill.asOf} is unverified. The scan uses it as requested; the server still enforces its observed-data cutoff.`);
+      return;
+    }
+    if (availableTradingDates.some(item => item.date === prefill.asOf)) {
+      setSelectedDate(prefill.asOf);
+      setPrefillCutoffNotice('');
+    } else {
+      setSelectedDate('');
+      setPrefillCutoffNotice(`The requested cutoff ${prefill.asOf} is outside the observed session window, so the latest session is shown instead.`);
+    }
+  }, [prefill, availableTradingDates, datesLoaded]);
+
   useEffect(() => {
     setTrends([]); setMovers(null); setScanResult(null); setDataCutoff(''); setMarketEvaluated(0);
     setPriceLabel('Price source not yet reported');
     setScannerError(''); setMarketError(''); setScanError('');
-    setIsScanning(false); setIsLoadingTrends(false);
-    setCoverageLabel('Coverage not yet reported');setDataEvidence(null);
+    setMarketDeadline(null); setMarketCancelled(false);
+    setIsScanning(false); setIsLoadingTrends(false); setCheckingMarket(false);
+    setCoverageLabel('Coverage not yet reported');setCoverageDetail('Coverage details not yet reported.');setDataEvidence(null);
     if (isStrategyView) void runScan();
     else void fetchMarketData();
     return () => { marketOwner.current.cancel(); scanOwner.current.cancel(); };
@@ -239,20 +621,56 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
 
   const retryActiveView = () => { if (isStrategyView) void runScan(); else void fetchMarketData(); };
   const activeError = isStrategyView ? scanError : marketError;
+  const unavailableNames = marketUnavailable.map(error => error.ticker || symbols.find(item => item.id === error.symbolId)?.ticker || `symbol ${error.symbolId}`);
   const activePending = isStrategyView ? isScanning : isLoadingTrends;
+  const marketWaiting = isLoadingTrends || Boolean(marketDeadline);
+  const initialLoading = !dataEvidence && !activeError && !marketDeadline && !marketCancelled;
+  const pendingSession = selectedDate || latestDataCutoff || dataCutoff || availableTradingDates[0]?.date;
+  const observedMarketSession = movers?.asOfDate || dataCutoff;
+  const marketNoData = Boolean(universeNoData || (selectedUniverse !== 'NIFTY_50' && dataEvidence && marketCoverage && marketCoverage.succeeded === 0));
+  const scanPending = isStrategyView && !scanError && !scanResult;
+  const scanRunning = isScanning || scanPending;
+  const strategySession = scanResult?.asOf || dataCutoff || selectedDate;
+  // A request that has not reported yet is checking, not unavailable; the loading
+  // panel below already says the first load can take minutes.
+  const sessionHeadline = isStrategyView
+    ? scanRunning
+      ? 'checking ' + (selectedDate ? fullDay(selectedDate) : 'latest close') + '…'
+      : strategySession ? 'end-of-day ' + fullDay(strategySession) : 'latest close'
+    : marketWaiting || initialLoading
+      ? 'checking ' + (pendingSession ? fullDay(pendingSession) : 'latest close') + '…'
+      : 'end-of-day ' + (movers?.formattedDate || (observedMarketSession ? fullDay(observedMarketSession) : 'session unavailable'));
+  const scanTitle = scanError
+    ? "The strategy scan didn't finish"
+    : scanResult
+      ? scanResult.matched > 0
+        ? scanResult.matched + (scanResult.matched === 1 ? ' match' : ' matches') + ' for “' + strategy.name + '” in ' + currentUniverseConfig.shortLabel
+        : scanResult.succeeded > 0
+          ? 'No matches for “' + strategy.name + '” in ' + currentUniverseConfig.shortLabel
+          : 'Strategy scan unavailable for “' + strategy.name + '” in ' + currentUniverseConfig.shortLabel
+      : 'Scanning ' + currentUniverseConfig.shortLabel + ' with “' + strategy.name + '”…';
 
   const handleUniverseChange = (newUniv: MarketUniverseType) => {
     if (newUniv === selectedUniverse) return;
     marketOwner.current.cancel(); scanOwner.current.cancel();
     setSelectedUniverse(newUniv);
-    setTrendPage(1);
+    onUniverseChange?.(newUniv);
+  };
+
+  const cancelMarketLoad = () => {
+    marketOwner.current.cancel();
+    setMarketCancelled(true);
+    setIsLoadingTrends(false);
+    setMarketProgress(null);
+    setMarketSlow(false);
+    setMarketError('');
+    setMarketDeadline(null);
   };
 
   const handleDateChange = (newDate: string) => {
     if (newDate === selectedDate) return;
     marketOwner.current.cancel(); scanOwner.current.cancel();
     setSelectedDate(newDate);
-    setTrendPage(1);
   };
 
   // Filter trends based on active filter chip and search query
@@ -272,940 +690,692 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
     return true;
   });
 
-  const totalTrendPages = Math.max(1, Math.ceil(filteredTrends.length / TREND_ITEMS_PER_PAGE));
-  const currentPageSafe = Math.min(trendPage, totalTrendPages);
-  const paginatedTrends = filteredTrends.slice(
-    (currentPageSafe - 1) * TREND_ITEMS_PER_PAGE,
-    currentPageSafe * TREND_ITEMS_PER_PAGE
-  );
+  const trendColumns: DataColumn<StockTrendData>[] = [
+    {
+      key: 'symbol',
+      header: 'Symbol',
+      className: 'max-sm:max-w-[190px]',
+      render: t => (
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <span className="text-sm font-medium text-[var(--text-1)]">{t.ticker}</span>
+            <span className="text-[11px] text-[var(--text-3)]">{t.sector}</span>
+          </div>
+          <p className="max-sm:hidden truncate text-[11px] text-[var(--text-3)]">{t.name}</p>
+          <p className="line-clamp-2 text-[11px] text-[var(--text-3)] sm:hidden">{t.trendLabel}</p>
+        </div>
+      ),
+    },
+    { key: 'close', header: 'Close ₹', align: 'right', render: t => scannerPrice(t.ltp) },
+    {
+      key: 'change',
+      header: 'Change',
+      align: 'right',
+      hideOnMobile: true,
+      render: t => <span className={t.changePercent >= 0 ? 'text-[var(--up)]' : 'text-[var(--down)]'}>{scannerPercent(t.changePercent)}</span>,
+    },
+    {
+      key: 'live',
+      header: 'Live',
+      align: 'right',
+      hideOnMobile: true,
+      render: t => {
+        const quote = liveQuoteFor(t.id);
+        return quote
+          ? <span className="text-[var(--text-2)]" title={liveQuoteTimeTitle(quote)}>{formatLivePrice(quote.ltp)}</span>
+          : <span className="text-[var(--text-3)]">—</span>;
+      },
+    },
+    { key: 'regime', header: 'Regime', hideOnMobile: true, render: t => <span className="text-[var(--text-2)]">{t.trendLabel}</span> },
+    { key: 'rsi', header: 'RSI', align: 'right', hideOnMobile: true, render: t => scannerNumber(t.rsi, 1) },
+    {
+      key: 'action',
+      header: 'Action',
+      align: 'right',
+      render: t => (
+        <button
+          type="button"
+          onClick={() => launchBacktest(t.id, t.date)}
+          className="inline-flex min-h-9 items-center rounded-[var(--r-btn)] border border-[var(--line)] px-2.5 py-1 text-xs text-[var(--text-2)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--text-1)]"
+          aria-label={'Backtest ' + t.ticker}
+        >
+          Backtest
+        </button>
+      ),
+    },
+  ];
+
+  // Up to 10 visible cards: top five gainers + top five losers, or ten trend cards.
+  const moverQuoteIds = [
+    ...(movers?.topGainers ?? []).slice(0, 5).map(stock => stock.id),
+    ...(movers?.topLosers ?? []).slice(0, 5).map(stock => stock.id),
+  ];
+  const trendQuoteIds = filteredTrends.slice(0, 10).map(trend => trend.id);
+  const hasLiveOverlay = activeTab === 'movers' || activeTab === 'trends';
+  const liveQuoteIds = activeTab === 'movers' ? moverQuoteIds : activeTab === 'trends' ? trendQuoteIds : [];
+  const liveQuotes = useLiveQuotes(Array.from(new Set(liveQuoteIds)).slice(0, 10), {
+    enabled: !isStrategyView && (activeTab === 'movers' || activeTab === 'trends'),
+  });
+  const liveQuoteFor = (symbolId: number) => liveQuotes.quotes.find(quote => quote.symbolId === symbolId);
+  // A pending quote overlay must not stay "checking" forever on a loaded result.
+  useEffect(() => {
+    if (!hasLiveOverlay || !liveQuotes.loading) { setLiveSlow(false); return; }
+    const timer = setTimeout(() => setLiveSlow(true), 12_000);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    return () => clearTimeout(timer);
+  }, [hasLiveOverlay, liveQuotes.loading]);
+  const rankingSession = movers?.formattedDate || movers?.asOfDate || dataCutoff || 'latest observed session';
+  const latestOnlyView = ['option_chain', 'volume_profile', 'gtt_bracket', 'basis_spreads'].includes(activeTab);
+  const latestSessionSelected = !selectedDate || (!!latestDataCutoff && selectedDate === latestDataCutoff);
+  const latestOnlyUnavailable = latestOnlyView && !latestSessionSelected;
+  const modelModeUnavailable = latestOnlyView && !latestOnlyUnavailable && dataEvidence?.mode === 'real';
+  const modelOnlyTabs = ['option_chain', 'volume_profile', 'gtt_bracket', 'basis_spreads'];
+  const modelOnlyTab = modelOnlyTabs.includes(activeTab);
+  const modelPending = modelOnlyTab && !dataEvidence;
+  const activeMoreLabel = MORE_SECTIONS.find(([id]) => id === activeTab)?.[2];
+  const latestOnlyLabel = activeTab === 'option_chain' ? 'Option chain & Greeks'
+    : activeTab === 'volume_profile' ? 'Volume profile & VWAP'
+      : activeTab === 'gtt_bracket' ? 'GTT bracket & trailing stop'
+        : 'Basis & calendar spreads';
 
   return (
     <div className="w-full max-w-6xl mx-auto p-3 sm:p-5 space-y-4 pb-24">
-      <div role="status" className="text-xs text-amber-300">{priceLabel}. Derivatives/OI/PCR and related model fields are model-only, not observed derivatives or live quotes. Universe membership is unverified unless explicitly reported; current membership may introduce survivorship bias. {coverageLabel}</div>
-      {dataEvidence && <p className="text-xs text-neutral-300">Sources: {JSON.stringify(dataEvidence.sourceCoverage ?? {})}. {dataEvidence.observationDates && <>Observed sessions: {dataEvidence.observationDates.earliest} to {dataEvidence.observationDates.latest}; stale datasets: {dataEvidence.observationDates.staleSymbols}. </>}{dataEvidence.membership && <>Membership source: {dataEvidence.membership.source}; retrieved {dataEvidence.membership.observedAt}; {dataEvidence.membership.freshness}.</>}</p>}
-      {scannerError && <div role="alert" className="text-xs text-red-400">{scannerError}</div>}
-      {activeError && <div role="alert" className="text-xs text-red-400 space-x-2">
+      {scannerError && <div role="alert" className="rounded-xl border border-rose-400/25 bg-rose-400/[0.04] px-3 py-2 text-xs text-rose-200">{scannerError}</div>}
+      {activeError && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-400/25 bg-rose-400/[0.04] px-3 py-2 text-xs text-rose-200">
         <span>{isStrategyView ? 'Strategy scan unavailable: ' : 'Market snapshot unavailable: '}{activeError}</span>
-        <button type="button" onClick={retryActiveView} disabled={activePending} className="underline">Retry {isStrategyView ? 'strategy scan' : 'market snapshot'}</button>
+        <button type="button" onClick={retryActiveView} disabled={activePending} className="underline underline-offset-2 hover:text-rose-100">Retry {isStrategyView ? 'strategy scan' : 'market snapshot'}</button>
       </div>}
-      {!isStrategyView && isLoadingTrends && <p role="status" className="text-xs text-neutral-400">Loading market snapshot...</p>}
-      {/* Top Header Card */}
-      <div className="bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-              <Radio className="w-5 h-5 animate-pulse" />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-white tracking-tight flex items-center gap-2 flex-wrap">
-                <span>NSE & BSE Market Scanner & Institutional Intelligence</span>
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono">
-                  Research snapshot · not live
-                </span>
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#1e1e21] text-neutral-300 border border-[rgba(236,236,237,0.12)] font-mono flex items-center gap-1">
-                  <Calendar className="w-3 h-3 text-amber-400" />
-                  <span>Session: {dataCutoff || 'Cutoff unavailable'}</span>
-                </span>
-              </h2>
-              <p className="text-xs text-neutral-400">
-                Snapshot Gainers/Losers across NSE, BSE, Nifty 50, Bank Nifty, Sectoral Indexes, 52W Radars, and Derivatives Telemetry
-              </p>
-            </div>
-          </div>
 
-          <div className="flex items-center gap-2">
+      {marketDeadline && !isLoadingTrends && (
+        <div role="status" className="flex flex-wrap items-center gap-2 rounded-[var(--r-inner)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--text-2)]">
+          <span className="min-w-0 flex-1">The market snapshot is still loading. Check again.</span>
+          <button type="button" onClick={() => void checkMarketAgain()} disabled={checkingMarket} className="rounded-[var(--r-btn)] border border-[var(--line)] px-2.5 py-1 text-[11px] text-[var(--text-2)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--text-1)] disabled:opacity-50">Check again</button>
+          <button type="button" onClick={() => void cancelMarketCheck()} className="rounded-[var(--r-btn)] px-2.5 py-1 text-[11px] text-[var(--text-3)] transition-colors hover:bg-white/[0.04] hover:text-[var(--text-1)]">Cancel</button>
+        </div>
+      )}
+
+      {/* One quiet provenance line; everything else lives under Data details. */}
+      <section aria-label="Market scanner header" className="space-y-4 rounded-2xl border border-white/10 bg-[#141416] p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold tracking-tight text-neutral-100">Market scanner</h2>
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-neutral-400">
+              <span className="text-neutral-200">{currentUniverseConfig.shortLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span>{sessionHeadline}</span>
+              {hasLiveOverlay && !initialLoading && !marketDeadline && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  {liveQuotes.connected ? (
+                    <span className="flex items-center gap-1.5 text-emerald-300/90">
+                      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      live prices from Angel One
+                    </span>
+                  ) : liveQuotes.loading && !liveSlow ? (
+                    <span className="inline-flex items-center rounded-[var(--r-btn)] bg-[var(--surface-2)] px-2 py-0.5 text-[11px] text-[var(--text-3)]">live prices loading…</span>
+                  ) : (
+                    <span className="text-neutral-500">live prices unavailable</span>
+                  )}
+                </>
+              )}
+            </p>
+            {!isStrategyView && dataEvidence && marketCoverage && (
+              <p className="mt-1 text-[11px] leading-5 text-[var(--text-3)]">
+                {coverageShortLabel} · {marketCoverage.succeeded} of {marketCoverage.requested} priced
+                {membershipUnverified ? ' · Membership unverified' : ''}
+              </p>
+            )}
+            {dataEvidence && (
+              <details className="mt-2 text-[11px] leading-5 text-neutral-500">
+                <summary className="cursor-pointer hover:text-neutral-300">Data details</summary>
+                <div className="mt-1.5 max-w-3xl space-y-1 text-neutral-400">
+                  <p>{priceLabel} · {coverageLabel} · {sourceSummary(dataEvidence?.sourceCoverage)}</p>
+                  <p>Date: {dataCutoff ? fullDay(dataCutoff) : 'Date unavailable'}</p>
+                  <p>Ranks use the {rankingSession} end-of-day session; live LTPs are a separate Angel One overlay.</p>
+                  <p>Universe: {currentUniverseConfig.label}</p>
+                  <p>{currentUniverseConfig.description}</p>
+                  <p>Derivatives/OI/PCR and related model fields are model-only, not observed derivatives or live quotes. Universe membership is unverified unless explicitly reported; current membership may introduce survivorship bias.</p>
+                  <p>Coverage detail: {coverageDetail} {sourceSummary(dataEvidence?.sourceCoverage)}.</p>
+                  {dataEvidence?.status && <p>Coverage status: {dataEvidence.status}.</p>}
+                  {marketUnavailable.length > 0 && <p>Unavailable names: {unavailableNames.join(', ')}.</p>}
+                  {dataEvidence?.observationDates && <p>Observed sessions: {dataEvidence.observationDates.earliest} to {dataEvidence.observationDates.latest}; stale datasets: {dataEvidence.observationDates.staleSymbols}.</p>}
+                  {dataEvidence?.membership && (
+                    <p>
+                      Membership: {dataEvidence.membership.requested} requested, {dataEvidence.membership.unmapped.length} unmapped
+                      {typeof dataEvidence.membership.available === 'number' ? `, ${dataEvidence.membership.available} available` : ''}
+                      {typeof dataEvidence.membership.selected === 'number' ? `, ${dataEvidence.membership.selected} selected` : ''}
+                      {typeof dataEvidence.membership.cap === 'number' ? `, cap ${dataEvidence.membership.cap}` : ''}
+                      {dataEvidence.membership.truncated ? ', truncated' : ''}
+                      {dataEvidence.membership.basis ? `, basis ${dataEvidence.membership.basis}` : ''}
+                      {typeof dataEvidence.membership.verified === 'boolean' ? `, verified ${dataEvidence.membership.verified ? 'yes' : 'no'}` : ''}
+                      ; source {dataEvidence.membership.source}; retrieved {scannerDateTime(dataEvidence.membership.observedAt)}; {dataEvidence.membership.freshness}.
+                    </p>
+                  )}
+                  {dataEvidence?.membership?.unavailableReason && <p>Membership unavailable: {dataEvidence.membership.unavailableReason}.</p>}
+                  {dataEvidence?.membership?.recommendations?.map((item, index) => <p key={'membership-rec-' + index}>{item}</p>)}
+                  {dataEvidence?.warnings?.map((warning, index) => <p key={'warning-' + index}>Warning: {warning}</p>)}
+                  {dataEvidence?.membership?.warnings?.map((warning, index) => <p key={'membership-warning-' + index}>Membership warning: {warning}</p>)}
+                </div>
+              </details>
+            )}
+          </div>
+          {!activePending && !marketDeadline && (
             <button
               type="button"
-              onClick={async (e) => {
-                e.preventDefault();
-                e.stopPropagation();
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
                 retryActiveView();
               }}
-              disabled={activePending}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1e1e21] hover:bg-[#27272a] text-white font-semibold text-xs rounded-xl border border-[rgba(236,236,237,0.12)] shadow-sm active:scale-95 transition-all disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-neutral-200 transition-colors hover:border-[#a8c7fa]/40 hover:bg-white/[0.04]"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${activePending ? 'animate-spin text-amber-400' : ''}`} />
-              <span>{activePending ? 'Loading snapshot...' : 'Reload snapshot'}</span>
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Refresh
             </button>
-          </div>
+          )}
         </div>
 
-        {/* Global Universe & Trading Session Date Filter Bar */}
-        <div className="p-3 bg-[#151517] border border-[rgba(236,236,237,0.08)] rounded-xl space-y-3">
-          {/* Row 1: Universe Selection */}
-          <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
-            <div className="flex items-center gap-1.5 text-neutral-300 font-semibold">
-              <Filter className="w-3.5 h-3.5 text-amber-400" />
-              <span>Market Universe / Index:</span>
-              <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 font-mono border border-amber-500/20">
-                {currentUniverseConfig.label} ({isStrategyView ? (scanResult && scanResult.succeeded > 0 ? `${scanResult.succeeded} evaluated` : 'evaluation pending or unavailable') : (movers ? `${movers.totalFilteredCount} Assets` : 'count pending or unavailable')})
-              </span>
-            </div>
-            
-            {/* Quick dropdown for all 12 options */}
+        {/* One universe picker and one session picker. */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="flex min-w-0 items-center gap-2 text-xs text-neutral-400">
+            <Filter className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="shrink-0">Universe</span>
             <select
+              aria-label="Market universe"
               value={selectedUniverse}
               onChange={(e) => handleUniverseChange(e.target.value as MarketUniverseType)}
-              className="bg-[#171719] border border-[rgba(236,236,237,0.12)] text-white text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-amber-500 font-medium"
+              className="min-w-0 flex-1 rounded-lg border border-white/12 bg-[#101012] px-2.5 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-[#a8c7fa]/60"
             >
-              <optgroup label="Broad & Exchanges">
-                <option value="ALL">🌐 All Markets (NSE + BSE)</option>
-                <option value="NSE">📈 All NSE Stocks</option>
-                <option value="BSE">🏛️ All BSE Stocks</option>
-              </optgroup>
-              <optgroup label="Popular Benchmark Indices">
-                <option value="NIFTY_50">{officialMembership ? 'NIFTY 50 (official 50-member feed)' : 'NIFTY 50-labelled pool'}</option>
-                <option value="BANK_NIFTY">🏦 Bank NIFTY</option>
-                <option value="BSE_SENSEX">🏢 BSE SENSEX 30</option>
-                <option value="POPULAR_INDICES">📊 Popular Indices Feed</option>
-              </optgroup>
-              <optgroup label="Sectoral Indices">
-                <option value="NIFTY_IT">💻 NIFTY IT</option>
-                <option value="NIFTY_AUTO">🚗 NIFTY Auto</option>
-                <option value="NIFTY_PHARMA">💊 NIFTY Pharma</option>
-                <option value="NIFTY_METAL">⛏️ NIFTY Metal</option>
-                <option value="NIFTY_FMCG">🛒 NIFTY FMCG</option>
-              </optgroup>
-            </select>
-          </div>
-
-          {/* Rapid Universe Pill Switchers */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs">
-            {UNIVERSE_LIST.map((u) => {
-              const isActive = selectedUniverse === u.id;
-              return (
-                <button
-                  key={u.id}
-                  onClick={() => handleUniverseChange(u.id)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
-                    isActive
-                      ? 'bg-amber-500 text-[#101012] shadow-sm font-bold scale-[1.02]'
-                      : 'bg-[#171719] text-neutral-400 hover:text-white hover:bg-[#1e1e21] border border-[rgba(236,236,237,0.08)]'
-                  }`}
-                  title={u.description}
+              {(['All', 'Exchange', 'Benchmark & Sector Indices'] as const).map(category => (
+                <optgroup
+                  key={category}
+                  label={category === 'All' ? 'All markets' : category === 'Exchange' ? 'Broad and exchanges' : 'Benchmark and sector indices'}
                 >
-                  <span>{u.icon}</span>
-                  <span>{u.shortLabel}</span>
-                </button>
-              );
-            })}
-          </div>
+                  {UNIVERSE_OPTIONS.filter(option => option.category === category).map(option => (
+                    <option key={option.id} value={option.id}>{option.label}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
 
-          {/* Row 2: Date / Session Filter Field & Interactive Calendar */}
-          <div className="pt-2 border-t border-[rgba(236,236,237,0.08)] flex items-center justify-between gap-3 flex-wrap text-xs">
-            <div className="flex items-center gap-2 flex-wrap">
-              {/* Interactive Calendar Trigger Button */}
+          <div className="flex min-w-0 items-center gap-2 text-xs text-neutral-400">
+            <label htmlFor="scanner-session" className="shrink-0">Date</label>
+            <select
+              id="scanner-session"
+              aria-label="Trading date"
+              value={selectedDate}
+              onChange={(e) => handleDateChange(e.target.value)}
+              className="min-w-0 flex-1 truncate rounded-lg border border-white/12 bg-[#101012] px-2.5 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-[#a8c7fa]/60"
+            >
+              <option value="">Latest close</option>
+              {coveredTradingDates.map((item) => (
+                <option key={item.date} value={item.date}>{item.label}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setIsCalendarModalOpen(true)}
+              aria-label="Open trading session calendar"
+              title="Open trading session calendar"
+              className="shrink-0 rounded-lg border border-white/12 bg-[#101012] p-1.5 text-neutral-300 hover:bg-white/5"
+            >
+              <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            {selectedDate && selectedDate !== coveredTradingDates[0]?.date && (
               <button
                 type="button"
-                onClick={() => setIsCalendarModalOpen(true)}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500/20 to-blue-500/20 hover:from-cyan-500/30 hover:to-blue-500/30 border border-cyan-500/40 text-cyan-300 hover:text-cyan-200 font-bold transition-all shadow-sm group"
-                title="Open full interactive trading session calendar"
+                onClick={() => handleDateChange('')}
+                className="shrink-0 rounded-lg border border-white/12 px-2 py-1.5 text-[10px] font-medium text-neutral-300 hover:bg-white/5"
+                title="Reset to latest available data cutoff"
               >
-                <Calendar className="w-4 h-4 text-cyan-400 group-hover:scale-110 transition-transform" />
-                <span>Choose Any Date (Calendar View)</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/30 text-white font-mono">
-                  {selectedDate || dataCutoff || 'Cutoff unavailable'}
-                </span>
+                Latest
               </button>
+            )}
+          </div>
+        </div>
 
-              {/* Date Session Dropdown */}
-              <select
-                value={selectedDate}
-                onChange={(e) => handleDateChange(e.target.value)}
-                className="bg-[#171719] border border-[rgba(236,236,237,0.12)] text-cyan-300 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-cyan-500 font-medium max-w-[200px] truncate"
+        {/* Core sections first; the specialists live under More. */}
+        <label className="md:hidden block">
+          <span className="sr-only">Scanner section</span>
+          <select
+            aria-label="Scanner section"
+            value={activeTab}
+            onChange={event => setActiveTab(event.target.value as typeof activeTab)}
+            className="w-full rounded-lg border border-white/12 bg-[#101012] px-3 py-2 text-xs text-neutral-100 focus:outline-none focus:border-[#a8c7fa]/60"
+          >
+            <option value="movers">Top gainers &amp; losers</option>
+            <option value="strategy_matches">Strategy matches</option>
+            <option value="trends">Technical regimes</option>
+            <option value="volume_52w">Volume shockers &amp; 52W radar</option>
+            <option value="derivatives_oi">Derivatives OI &amp; PCR</option>
+            <option value="option_chain">Option chain &amp; Greeks</option>
+            <option value="volume_profile">Volume profile &amp; VWAP</option>
+            <option value="gtt_bracket">GTT bracket &amp; trailing SL</option>
+            <option value="basis_spreads">Basis &amp; calendar spreads</option>
+            <option value="breadth_sectors">Market breadth &amp; heatmap</option>
+          </select>
+        </label>
+        <div className="relative hidden md:block">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-white/8 bg-[#101012] p-1 text-xs">
+            {([
+              ['movers', 'Top gainers & losers', false],
+              ['strategy_matches', 'Strategy matches', false],
+              ['trends', 'Technical regimes', false],
+              ['volume_52w', 'Volume shockers', false],
+            ] as const).map(([tab, label, demo]) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => { setActiveTab(tab); setMoreTabsOpen(false); }}
+                aria-current={activeTab === tab ? 'page' : undefined}
+                className={'whitespace-nowrap rounded-md px-3 py-1.5 text-xs transition-colors ' + (activeTab === tab ? 'bg-white/[0.08] font-medium text-neutral-100' : 'text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-200')}
               >
-                <option value="">Latest available cutoff</option>
-                {coveredTradingDates.map((item) => (
-                  <option key={item.date} value={item.date}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
-
-              {/* Direct HTML5 Date Picker Input */}
-              <div className="flex items-center gap-1.5 bg-[#171719] border border-[rgba(236,236,237,0.12)] rounded-lg px-2 py-1">
-                <span className="text-[10px] text-neutral-400 font-medium hidden sm:inline">Custom Date:</span>
-                <input
-                  type="date"
-                  value={selectedDate}
-                  max={coveredTradingDates[0]?.date || undefined}
-                  min={coveredTradingDates[coveredTradingDates.length - 1]?.date || '2024-01-01'}
-                  onChange={(e) => handleDateChange(e.target.value)}
-                  className="bg-transparent text-white text-xs focus:outline-none font-mono cursor-pointer"
-                />
-              </div>
-
-              {/* Quick Reset to Latest Session */}
-              {selectedDate && selectedDate !== coveredTradingDates[0]?.date && (
-                <button
-                  onClick={() => handleDateChange('')}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-300 hover:bg-amber-500 hover:text-[#101012] border border-amber-500/30 text-xs font-bold transition-all"
-                  title="Reset to latest available data cutoff"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Reset to Latest</span>
-                </button>
+                {label}
+              </button>
+            ))}
+            <div className="relative" ref={moreMenuRef}>
+              <button
+                type="button"
+                ref={moreTriggerRef}
+                onClick={() => setMoreTabsOpen(open => !open)}
+                aria-expanded={moreTabsOpen}
+                aria-controls="scanner-more-sections"
+                className={'flex items-center gap-1 whitespace-nowrap rounded-md px-3 py-1.5 text-xs transition-colors ' + (['derivatives_oi', 'option_chain', 'volume_profile', 'gtt_bracket', 'basis_spreads', 'breadth_sectors'].includes(activeTab) ? 'bg-white/[0.08] font-medium text-neutral-100' : 'text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-200')}
+              >
+                {activeMoreLabel ? 'More · ' + activeMoreLabel : 'More'}
+                <ChevronDown className={'h-3 w-3 transition-transform ' + (moreTabsOpen ? 'rotate-180' : '')} aria-hidden="true" />
+              </button>
+              {moreTabsOpen && (
+                <div id="scanner-more-sections" role="group" aria-label="More scanner sections" className="absolute left-0 top-full z-20 mt-1 w-72 rounded-lg border border-white/12 bg-[#171719] p-1 shadow-xl shadow-black/50">
+                  {MORE_SECTIONS.map(([tab, label]) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => { setActiveTab(tab); setMoreTabsOpen(false); }}
+                      className={'flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ' + (activeTab === tab ? 'bg-white/[0.06] text-neutral-100' : 'text-neutral-300 hover:bg-white/[0.04]')}
+                    >
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
-
-            {/* Quick Session Date Pills */}
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar text-[11px]">
-              <span className="text-neutral-500 text-[10px] uppercase font-bold mr-1">Recent Sessions:</span>
-              {coveredTradingDates.slice(0, 5).map((item) => {
-                const isSelected = (!selectedDate && item.isLatest) || selectedDate === item.date;
-                return (
-                  <button
-                    key={item.date}
-                    onClick={() => handleDateChange(item.isLatest ? '' : item.date)}
-                    className={`px-2 py-0.5 rounded-md font-mono transition-all whitespace-nowrap ${
-                      isSelected
-                        ? 'bg-cyan-500 text-[#101012] font-bold shadow-sm'
-                        : 'bg-[#171719] text-neutral-400 hover:text-neutral-200 border border-[rgba(236,236,237,0.08)]'
-                    }`}
-                  >
-                    {item.date.slice(5)} {item.isLatest ? '(Latest)' : ''}
-                  </button>
-                );
-              })}
-            </div>
           </div>
         </div>
+      </section>
 
-        {/* Navigation Tabs */}
-        <div className="flex items-center gap-1.5 bg-[#151517] p-1 rounded-xl border border-[rgba(236,236,237,0.08)] text-xs overflow-x-auto no-scrollbar">
-          <button
-            onClick={() => setActiveTab('movers')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'movers' ? 'bg-amber-500 text-[#101012] shadow-sm' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <Flame className="w-3.5 h-3.5" />
-            <span>Top Gainers & Losers</span>
-          </button>
+      {prefill && (
+        <PrefillNote
+          assumptions={prefill.assumptions}
+          onDismiss={() => { setPrefill(null); setPrefillCutoffNotice(''); onPrefillDismiss?.(); }}
+        />
+      )}
+      {prefill && prefillCutoffNotice && (
+        <p role="status" className="px-1 text-xs leading-5 text-amber-200/90">{prefillCutoffNotice}</p>
+      )}
 
-          <button
-            onClick={() => setActiveTab('volume_52w')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'volume_52w' ? 'bg-amber-500 text-[#101012] shadow-sm' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5" />
-            <span>Volume Shockers & 52W Radar</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('derivatives_oi')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'derivatives_oi' ? 'bg-amber-500 text-[#101012] shadow-sm' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <Gauge className="w-3.5 h-3.5" />
-            <span>Derivatives OI & PCR</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('option_chain')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'option_chain' ? 'bg-cyan-500 text-[#101012] shadow-sm' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>Option Chain & Greeks</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('volume_profile')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'volume_profile' ? 'bg-purple-500 text-[#101012] shadow-sm' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5" />
-            <span>Volume Profile & VWAP</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('gtt_bracket')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'gtt_bracket' ? 'bg-amber-500 text-[#101012] shadow-sm' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <Calculator className="w-3.5 h-3.5" />
-            <span>GTT Bracket & Trailing SL</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('basis_spreads')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'basis_spreads' ? 'bg-emerald-500 text-[#101012] shadow-sm' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <TrendingUpDown className="w-3.5 h-3.5" />
-            <span>Basis & Calendar Spreads</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('breadth_sectors')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'breadth_sectors' ? 'bg-amber-500 text-[#101012] shadow-sm' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <BarChart2 className="w-3.5 h-3.5" />
-            <span>Market Breadth & Heatmap</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('trends')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'trends' ? 'bg-amber-500 text-[#101012] shadow-sm' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <Compass className="w-3.5 h-3.5" />
-            <span>Technical Regimes</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('strategy_matches')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
-              activeTab === 'strategy_matches' ? 'bg-amber-500 text-[#101012] shadow-sm' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>Strategy Matches ({isScanning ? 'pending' : scanError ? 'unavailable' : scanResult && scanResult.succeeded > 0 ? scanResult.matched : 'not evaluated'})</span>
-          </button>
+      {marketDeadline ? null : marketCancelled && !modelOnlyTab ? (
+        <div role="status" className="rounded-[var(--r-card)] border border-[var(--line)] bg-[var(--surface-1)] px-4 py-10 text-center">
+          <p className="text-sm text-[var(--text-1)]">Market load cancelled.</p>
+          <button type="button" onClick={() => void fetchMarketData()} className="mt-3 rounded-[var(--r-btn)] border border-[var(--line)] px-3 py-1.5 text-xs text-[var(--text-2)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--text-1)]">Load market data</button>
         </div>
-      </div>
-
+      ) : marketNoData && !modelOnlyTab && !isStrategyView ? (
+        <ScannerUnavailablePanel
+          title={'No verified data for ' + currentUniverseConfig.shortLabel + ' in the current feed'}
+          why="This is not a zero-match result: the feed returned no evaluated symbols for this universe."
+          actionLabel="Retry snapshot"
+          onAction={() => void fetchMarketData()}
+        />
+      ) : initialLoading && !modelOnlyTab && !isStrategyView ? (
+        <ScannerLoadingState
+          message={marketLoadingMessage(marketProgress, currentUniverseConfig.shortLabel)}
+          slow={marketSlow}
+          onCancel={cancelMarketLoad}
+          onRetry={() => void fetchMarketData()}
+        />
+      ) : (<>
       {/* TAB 1: TOP GAINERS & TOP LOSERS */}
       {activeTab === 'movers' && (
-        <div className="space-y-4">
-          {/* Universe Header Banner for Gainers & Losers */}
-          <div className="bg-[#171719]/80 border border-[rgba(236,236,237,0.08)] rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 font-bold">
-                {currentUniverseConfig.icon}
-              </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-sm font-extrabold text-white">
-                    Top Gainers & Losers Ranking — {currentUniverseConfig.label}
-                  </h3>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-[#151517] border border-[rgba(236,236,237,0.08)] text-amber-400 font-mono">
-                    {movers ? `${movers.totalFilteredCount} Assets Evaluated` : 'Evaluation pending or unavailable'}
-                  </span>
-                  <span className={`text-[10px] px-2 py-0.5 rounded border font-mono flex items-center gap-1 ${
-                    movers?.isHistorical
-                      ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300 font-bold'
-                      : 'bg-[#151517] border-[rgba(236,236,237,0.08)] text-neutral-300'
-                  }`}>
-                    <Calendar className="w-2.5 h-2.5 text-cyan-400" />
-                    <span>{movers?.isHistorical ? `Historical Session: ${movers?.formattedDate || movers?.asOfDate}` : `Session: ${movers?.formattedDate || movers?.asOfDate || 'Cutoff unavailable'}`}</span>
-                  </span>
-                </div>
-                <p className="text-[11px] text-neutral-400">{currentUniverseConfig.description}</p>
-              </div>
-            </div>
+        <section aria-label="Top gainers and losers" className="space-y-3">
+          <p className="px-1 text-[11px] leading-5 text-neutral-500">
+            {movers && movers.asOfDate ? `${movers.totalFilteredCount} stocks ranked on ${shortDay(movers.asOfDate)} close` : 'Evaluation pending or unavailable.'}
+          </p>
 
-            {/* Quick Universe Filter Buttons */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs text-neutral-400 font-medium mr-1">Switch Universe:</span>
-              {[
-                { id: 'ALL', label: 'All' },
-                { id: 'NSE', label: 'NSE' },
-                { id: 'BSE', label: 'BSE' },
-                { id: 'NIFTY_50', label: 'Nifty 50' },
-                { id: 'BANK_NIFTY', label: 'Bank Nifty' },
-                { id: 'NIFTY_IT', label: 'IT' },
-                { id: 'BSE_SENSEX', label: 'Sensex' },
-                { id: 'POPULAR_INDICES', label: 'Indices' }
-              ].map((btn) => (
-                <button
-                  key={btn.id}
-                  onClick={() => handleUniverseChange(btn.id as MarketUniverseType)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${
-                    selectedUniverse === btn.id
-                      ? 'bg-amber-500 text-[#101012] font-bold shadow-sm'
-                      : 'bg-[#151517] text-neutral-400 hover:text-white border border-[rgba(236,236,237,0.08)]'
-                  }`}
-                >
-                  {btn.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Top Gainers Column */}
-            <div className="bg-[#171719] border border-emerald-500/30 rounded-2xl p-4 space-y-3 shadow-sm">
-              <div className="flex items-center justify-between pb-2 border-b border-[rgba(236,236,237,0.08)]">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                    <TrendingUp className="w-4 h-4" />
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {[
+              { key: 'gainer', title: 'Top gainers', subtitle: 'Top percentage leaders', rows: movers?.topGainers, positive: true, empty: 'Gainers unavailable: no evaluated price coverage.', noRows: 'No gainers in the evaluated subset for this session; full-universe coverage is not established.' },
+              { key: 'loser', title: 'Top losers', subtitle: 'Deepest percentage declines', rows: movers?.topLosers, positive: false, empty: 'Losers unavailable: no evaluated price coverage.', noRows: 'No losers in the evaluated subset for this session; full-universe coverage is not established.' },
+            ].map(column => (
+              <div key={column.key} className="overflow-hidden rounded-xl border border-white/8 bg-[#171719]">
+                <div className="flex items-baseline justify-between gap-2 border-b border-white/8 px-4 py-3">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-medium text-[var(--text-1)]">{column.title} — {currentUniverseConfig.shortLabel}</h3>
+                    <p className="mt-0.5 text-[11px] text-neutral-500">{column.subtitle}</p>
                   </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-white">Top Gainers — {currentUniverseConfig.shortLabel}</h3>
-                    <p className="text-[10px] text-neutral-400">Top upward momentum and percentage leaders in selected universe</p>
-                  </div>
+                  <span className="st-meta st-tnum shrink-0 text-[var(--text-3)]">{movers?.formattedDate || movers?.asOfDate || coveredTradingDates[0]?.label || 'Latest'}</span>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-[#151517] border border-emerald-500/30 text-emerald-400 font-mono font-bold">
-                    <Calendar className="w-3 h-3 text-emerald-400" />
-                    <span>{movers?.formattedDate || movers?.asOfDate || coveredTradingDates[0]?.label || 'Latest'}</span>
-                  </span>
-                </div>
-              </div>
-
-              <div className="space-y-2.5">
-                {(!movers?.topGainers || movers.topGainers.length === 0) ? (
-                  <div className="p-8 text-center text-neutral-400 text-xs border border-dashed border-[rgba(236,236,237,0.08)] rounded-xl">
-                    {marketEvaluated > 0 ? 'No gainers in the evaluated subset for this session; full-universe coverage is not established.' : 'Gainers unavailable: no evaluated price coverage.'}
+                {!column.rows || column.rows.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-xs text-neutral-400">
+                    {marketEvaluated > 0 ? column.noRows : <><span>{column.empty}</span> <button type="button" onClick={retryActiveView} className="underline hover:text-neutral-200">Retry</button></>}
                   </div>
                 ) : (
-                  movers.topGainers.map((stock, i) => (
-                    <div
-                      key={`gainer_${stock.id}_${stock.ticker}_${i}`}
-                      className="p-3 bg-[#151517] border border-[rgba(236,236,237,0.08)] hover:border-emerald-500/40 rounded-xl flex items-center justify-between gap-3 transition-all"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="text-xs font-mono font-bold text-neutral-500 w-4">{i + 1}</span>
-                        <div className="truncate space-y-0.5">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-extrabold text-sm text-white">{stock.ticker}</span>
-                            
-                            {/* Exchange Badge (NSE / BSE) */}
-                            <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded border ${
-                              stock.exchange === 'BSE' 
-                                ? 'bg-sky-500/10 text-sky-400 border-sky-500/30' 
-                                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                            }`}>
-                              {stock.exchange || 'NSE'}
-                            </span>
-
-                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#1e1e21] text-neutral-300">
-                              {stock.sector}
-                            </span>
-                            
-                            {/* Trade Date Badge */}
-                            {(stock.formattedDate || stock.date) && (
-                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#171719] border border-[rgba(236,236,237,0.08)] text-emerald-400/90 font-mono flex items-center gap-0.5">
-                                <Calendar className="w-2.5 h-2.5 text-emerald-500" />
-                                <span>{stock.formattedDate || stock.date}</span>
-                              </span>
-                            )}
+                  <ol className="divide-y divide-white/6">
+                    {column.rows.map((stock, i) => {
+                      const quote = liveQuoteFor(stock.id);
+                      return (
+                        <li key={column.key + '_' + stock.id + '_' + stock.ticker + '_' + i} className="flex items-start gap-3 px-4 py-3">
+                          <span className="st-tnum w-4 shrink-0 pt-0.5 text-[11px] text-[var(--text-3)]">{i + 1}</span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-baseline gap-x-2">
+                              <span className="text-sm font-medium text-neutral-100">{stock.ticker}</span>
+                              <span className="truncate text-[11px] text-neutral-500">{stock.sector}</span>
+                            </div>
+                            <p className="truncate text-[11px] text-neutral-500">{stock.name}</p>
+                            {quote && <QuoteMeta quote={quote} eodClose={stock.ltp} className="mt-1" />}
                           </div>
-                          <p className="text-[11px] text-neutral-400 truncate">{stock.name}</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-3 shrink-0">
-                        <div className="text-right">
-                          <div className="font-mono font-extrabold text-sm text-white">
-                            ₹{stock.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          <div className="flex shrink-0 flex-col items-end gap-1">
+                            <div className="st-tnum text-xs text-[var(--text-1)]">{scannerPrice(stock.ltp)}</div>
+                            <div className={'st-tnum text-[11px] ' + (column.positive ? 'text-[var(--up)]' : 'text-[var(--down)]')}>{scannerPercent(stock.changePercent)}</div>
+                            <button
+                              type="button"
+                              onClick={() => launchBacktest(stock.id, stock.date)}
+                              className="rounded-lg border border-white/12 px-2 py-0.5 text-[11px] text-neutral-300 transition-colors hover:border-[#a8c7fa]/40 hover:bg-white/[0.04]"
+                              title={'Backtest the active strategy on ' + stock.ticker}
+                            >
+                              Backtest
+                            </button>
                           </div>
-                          <div className="text-xs font-bold text-emerald-400 flex items-center justify-end gap-0.5">
-                            <TrendingUp className="w-3 h-3" />
-                            <span>+{stock.changePercent}%</span>
-                          </div>
-                        </div>
-
-                        <button
-                          onClick={() => launchBacktest(stock.id, stock.date)}
-                          className="px-2.5 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500 text-emerald-400 hover:text-[#101012] text-[11px] font-bold border border-emerald-500/30 transition-all flex items-center gap-1"
-                          title="Backtest active strategy on this gainer"
-                        >
-                          <span>Backtest</span>
-                          <ArrowRight className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                  ))
+                        </li>
+                      );
+                    })}
+                  </ol>
                 )}
               </div>
-            </div>
-
-            {/* Top Losers Column */}
-            <div className="bg-[#171719] border border-rose-500/30 rounded-2xl p-4 space-y-3 shadow-sm">
-              <div className="flex items-center justify-between pb-2 border-b border-[rgba(236,236,237,0.08)]">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400">
-                    <TrendingDown className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-white">Top Losers — {currentUniverseConfig.shortLabel}</h3>
-                    <p className="text-[10px] text-neutral-400">Deepest pullbacks, dip buy & shorting candidates in selected universe</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-[#151517] border border-rose-500/30 text-rose-400 font-mono font-bold">
-                    <Calendar className="w-3 h-3 text-rose-400" />
-                    <span>{movers?.formattedDate || movers?.asOfDate || coveredTradingDates[0]?.label || 'Latest'}</span>
-                  </span>
-                </div>
-              </div>
-
-              <div className="space-y-2.5">
-                {(!movers?.topLosers || movers.topLosers.length === 0) ? (
-                  <div className="p-8 text-center text-neutral-400 text-xs border border-dashed border-[rgba(236,236,237,0.08)] rounded-xl">
-                    {marketEvaluated > 0 ? 'No losers in the evaluated subset for this session; full-universe coverage is not established.' : 'Losers unavailable: no evaluated price coverage.'}
-                  </div>
-                ) : (
-                  movers.topLosers.map((stock, i) => (
-                    <div
-                      key={`loser_${stock.id}_${stock.ticker}_${i}`}
-                      className="p-3 bg-[#151517] border border-[rgba(236,236,237,0.08)] hover:border-rose-500/40 rounded-xl flex items-center justify-between gap-3 transition-all"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="text-xs font-mono font-bold text-neutral-500 w-4">{i + 1}</span>
-                        <div className="truncate space-y-0.5">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-extrabold text-sm text-white">{stock.ticker}</span>
-                            
-                            {/* Exchange Badge (NSE / BSE) */}
-                            <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded border ${
-                              stock.exchange === 'BSE' 
-                                ? 'bg-sky-500/10 text-sky-400 border-sky-500/30' 
-                                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                            }`}>
-                              {stock.exchange || 'NSE'}
-                            </span>
-
-                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#1e1e21] text-neutral-300">
-                              {stock.sector}
-                            </span>
-
-                            {/* Trade Date Badge */}
-                            {(stock.formattedDate || stock.date) && (
-                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#171719] border border-[rgba(236,236,237,0.08)] text-rose-400/90 font-mono flex items-center gap-0.5">
-                                <Calendar className="w-2.5 h-2.5 text-rose-500" />
-                                <span>{stock.formattedDate || stock.date}</span>
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11px] text-neutral-400 truncate">{stock.name}</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-3 shrink-0">
-                        <div className="text-right">
-                          <div className="font-mono font-extrabold text-sm text-white">
-                            ₹{stock.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                          </div>
-                          <div className="text-xs font-bold text-rose-400 flex items-center justify-end gap-0.5">
-                            <TrendingDown className="w-3 h-3" />
-                            <span>{stock.changePercent}%</span>
-                          </div>
-                        </div>
-
-                        <button
-                          onClick={() => launchBacktest(stock.id, stock.date)}
-                          className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500 text-rose-400 hover:text-[#101012] text-[11px] font-bold border border-rose-500/30 transition-all flex items-center gap-1"
-                          title="Backtest active strategy on this dip candidate"
-                        >
-                          <span>Backtest</span>
-                          <ArrowRight className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
+            ))}
           </div>
-        </div>
+        </section>
       )}
 
       {/* TAB 2: VOLUME SHOCKERS & 52-WEEK HIGH/LOW RADAR */}
       {activeTab === 'volume_52w' && (
-        <div className="space-y-4">
-          {/* Volume Shockers Section */}
-          <div className="bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between pb-2 border-b border-[rgba(236,236,237,0.08)]">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                  <Zap className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-white">Volume Shockers (Volume Surge Multiplier)</h3>
-                  <p className="text-xs text-neutral-400">
-                    Stocks with heavy institutional activity trading well above their 20-day average volume
-                  </p>
-                </div>
+        <section aria-label="Volume shockers and 52-week radar" className="space-y-3">
+          <div className="overflow-hidden rounded-xl border border-white/8 bg-[#171719]">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-white/8 px-4 py-3">
+              <div>
+                <h3 className="text-sm font-medium text-neutral-100">Volume shockers</h3>
+                <p className="mt-0.5 text-[11px] text-neutral-500">Trading above 1.2× their 20-day average volume</p>
               </div>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20 font-mono">
-                Volume Expansion &gt; 1.2x
-              </span>
+              <span className="st-meta st-tnum text-[var(--text-3)]">{movers?.volumeShockers.length ?? 0} stocks</span>
             </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {movers?.volumeShockers.map(s => (
-                <div
-                  key={`vol_${s.id}_${s.ticker}`}
-                  className="p-3.5 bg-[#151517] border border-[rgba(236,236,237,0.08)] hover:border-amber-500/40 rounded-xl space-y-2.5 transition-all"
-                >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <span className="font-extrabold text-sm text-white">{s.ticker}</span>
-                      <p className="text-[11px] text-neutral-400">{s.sector}</p>
-                    </div>
-                    <div className="text-right">
-                      <span className="font-bold text-xs text-white">₹{s.ltp.toFixed(2)}</span>
-                      <div className={`text-[11px] font-bold ${s.changePercent >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {s.changePercent >= 0 ? '+' : ''}{s.changePercent}%
+            {!movers?.volumeShockers.length ? (
+              <p className="px-4 py-8 text-center text-xs text-neutral-400">
+                {marketEvaluated > 0 ? 'No volume shockers in the evaluated subset.' : 'Volume shockers unavailable: no evaluated price coverage.'}
+              </p>
+            ) : (
+              <ol className="divide-y divide-white/6">
+                {movers.volumeShockers.map(s => (
+                  <li key={'vol_' + s.id + '_' + s.ticker} className="flex items-start gap-3 px-4 py-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline gap-x-2">
+                        <span className="text-sm font-medium text-neutral-100">{s.ticker}</span>
+                        <span className="truncate text-[11px] text-neutral-500">{s.sector}</span>
                       </div>
+                      <p className="text-[11px] text-neutral-500">{scannerMultiple(s.volumeRatio)} of its 20-day average · {(s.volume / 100000).toFixed(1)} L traded</p>
                     </div>
-                  </div>
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <div className="st-tnum text-xs text-[var(--text-1)]">{scannerPrice(s.ltp)}</div>
+                      <div className={'st-tnum text-[11px] ' + (s.changePercent >= 0 ? 'text-[var(--up)]' : 'text-[var(--down)]')}>{scannerPercent(s.changePercent)}</div>
+                      <button
+                        type="button"
+                        onClick={() => launchBacktest(s.id, s.date)}
+                        className="rounded-lg border border-white/12 px-2 py-0.5 text-[11px] text-neutral-300 transition-colors hover:border-[#a8c7fa]/40 hover:bg-white/[0.04]"
+                      >
+                        Backtest
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
 
-                  <div className="p-2 bg-[#171719]/80 rounded-lg border border-[rgba(236,236,237,0.08)]/60 flex items-center justify-between text-xs font-mono">
-                    <div>
-                      <span className="text-neutral-500 block text-[9px]">Volume Surge</span>
-                      <span className="font-extrabold text-amber-400">{s.volumeRatio}x of 20D Avg</span>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-neutral-500 block text-[9px]">Today Volume</span>
-                      <span className="text-neutral-300 font-semibold">{(s.volume / 100000).toFixed(1)} Lakhs</span>
-                    </div>
-                  </div>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {[
+              { key: 'high', title: 'Near 52-week high', caption: 'Within 4.5% of the yearly high', rows: movers?.nearFiftyTwoWeekHigh, low: false, empty: 'No stocks near a 52-week high in the evaluated subset.' },
+              { key: 'low', title: 'Near 52-week low', caption: 'Within 4.5% of the yearly low', rows: movers?.nearFiftyTwoWeekLow, low: true, empty: 'No stocks near a 52-week low in the evaluated subset.' },
+            ].map(panel => (
+              <div key={panel.key} className="overflow-hidden rounded-xl border border-white/8 bg-[#171719]">
+                <div className="border-b border-white/8 px-4 py-3">
+                  <h3 className="text-sm font-medium text-neutral-100">{panel.title}</h3>
+                  <p className="mt-0.5 text-[11px] text-neutral-500">{panel.caption}</p>
+                </div>
+                {!panel.rows || panel.rows.length === 0 ? (
+                  <p className="px-4 py-8 text-center text-xs text-neutral-400">{marketEvaluated > 0 ? panel.empty : 'Unavailable: no evaluated price coverage.'}</p>
+                ) : (
+                  <ol className="divide-y divide-white/6">
+                    {panel.rows.map(s => {
+                      const distance = panel.low ? s.distFrom52WLow : s.distFrom52WHigh;
+                      const reference = panel.low ? s.fiftyTwoWeekLow : s.fiftyTwoWeekHigh;
+                      return (
+                        <li key={panel.key + '_' + s.id + '_' + s.ticker} className="flex items-center gap-3 px-4 py-2.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-baseline gap-x-2">
+                              <span className="text-sm font-medium text-neutral-100">{s.ticker}</span>
+                              <span className="truncate text-[11px] text-neutral-500">{s.sector}</span>
+                            </div>
+                            <p className="st-meta st-tnum text-[var(--text-3)]">
+                              {panel.low ? '52W low' : '52W high'} {scannerPrice(reference)} · {scannerNumber(distance)}% {panel.low ? 'off the low' : 'below the high'}
+                            </p>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <div className="st-tnum text-xs text-[var(--text-1)]">{scannerPrice(s.ltp)}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => launchBacktest(s.id, s.date)}
+                            className="shrink-0 rounded-lg border border-white/12 px-2 py-0.5 text-[11px] text-neutral-300 transition-colors hover:border-[#a8c7fa]/40 hover:bg-white/[0.04]"
+                          >
+                            Backtest
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
-                  <button
-                    onClick={() => launchBacktest(s.id, s.date)}
-                    className="w-full py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500 text-amber-400 hover:text-[#101012] text-xs font-bold border border-amber-500/30 transition-all flex items-center justify-center gap-1"
-                  >
-                    <span>Backtest {s.ticker}</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
+      {latestOnlyUnavailable && (
+        <ScannerUnavailablePanel
+          title={'The ' + latestOnlyLabel + ' view uses the latest model reference'}
+          why="These model-only fields are not tied to a historical EOD session. Switch to the latest available cutoff to open the modelled view. Nothing here is an observed derivative, trade or quote."
+          actionLabel="Use latest session"
+          onAction={() => handleDateChange('')}
+        />
+      )}
+      {/* TAB 3: DERIVATIVES OPEN INTEREST & PCR SENTIMENT */}
+      {activeTab === 'derivatives_oi' && (
+        <section aria-label="Derivatives open interest" className="space-y-3">
+          <div className="rounded-xl border border-white/8 bg-[#171719] p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-sm font-medium text-neutral-100">Open interest by price action</h3>
+              <span className="text-[11px] text-[var(--text-3)]">Sample model data, not observed derivatives</span>
+            </div>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              {[
+                { key: 'long', title: 'Long build-up', reading: 'Price up · OI up', rows: movers?.derivativesBuildup.longBuildup, positive: true },
+                { key: 'cover', title: 'Short covering', reading: 'Price up · OI down', rows: movers?.derivativesBuildup.shortCovering, positive: true },
+                { key: 'short', title: 'Short build-up', reading: 'Price down · OI up', rows: movers?.derivativesBuildup.shortBuildup, positive: false },
+                { key: 'unwind', title: 'Long unwinding', reading: 'Price down · OI down', rows: movers?.derivativesBuildup.longUnwinding, positive: false },
+              ].map(group => (
+                <div key={group.key} className="min-w-0">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h4 className="text-xs font-medium text-neutral-200">{group.title}</h4>
+                    <span className="st-tnum text-[10px] text-[var(--text-3)]">{group.reading}</span>
+                  </div>
+                  {!group.rows || group.rows.length === 0 ? (
+                    <p className="py-3 text-center text-[11px] text-neutral-500">No names in this group for the evaluated subset.</p>
+                  ) : (
+                    <ul className="mt-1 divide-y divide-white/6">
+                      {group.rows.slice(0, 4).map(s => (
+                        <li key={group.key + '_' + s.id + '_' + s.ticker} className="flex items-center justify-between gap-2 py-1.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => launchBacktest(s.id, s.date)}
+                            className="st-tnum text-[var(--text-1)] underline-offset-2 hover:underline"
+                            title={'Backtest the active strategy on ' + s.ticker}
+                          >
+                            {s.ticker}
+                          </button>
+                          <span className="text-right">
+                            <span className={group.positive ? 'text-emerald-300' : 'text-rose-300'}>{scannerPercent(s.changePercent)}</span>
+                            <span className="text-neutral-500"> · OI {scannerPercent(s.oiChangePercent)}</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               ))}
             </div>
           </div>
-
-          {/* 52-Week High/Low Radar */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-[rgba(236,236,237,0.08)]">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
-                    <TrendingUp className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-white">Near 52-Week High (Breakout Proximity)</h3>
-                    <p className="text-[10px] text-neutral-400">Within 4.5% of lifetime or yearly resistance</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                {movers?.nearFiftyTwoWeekHigh.map(s => (
-                  <div key={`high52_${s.id}_${s.ticker}`} className="p-2.5 bg-[#151517] border border-[rgba(236,236,237,0.08)] rounded-xl flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-extrabold text-xs text-white">{s.ticker}</span>
-                        <span className="text-[9px] text-cyan-400 font-mono">₹{s.ltp}</span>
-                      </div>
-                      <span className="text-[10px] text-neutral-400">52W High: ₹{s.fiftyTwoWeekHigh}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 font-bold border border-cyan-500/20">
-                        -{s.distFrom52WHigh}% away
-                      </span>
-                      <button
-                        onClick={() => launchBacktest(s.id, s.date)}
-                        className="p-1 rounded bg-[#1e1e21] hover:bg-[#27272a] text-white"
-                        title="Backtest"
-                      >
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-[rgba(236,236,237,0.08)]">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400">
-                    <TrendingDown className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-white">Near 52-Week Low (Value Support)</h3>
-                    <p className="text-[10px] text-neutral-400">Within 4.5% of yearly major support</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                {movers?.nearFiftyTwoWeekLow.map(s => (
-                  <div key={`low52_${s.id}_${s.ticker}`} className="p-2.5 bg-[#151517] border border-[rgba(236,236,237,0.08)] rounded-xl flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-extrabold text-xs text-white">{s.ticker}</span>
-                        <span className="text-[9px] text-purple-400 font-mono">₹{s.ltp}</span>
-                      </div>
-                      <span className="text-[10px] text-neutral-400">52W Low: ₹{s.fiftyTwoWeekLow}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/10 text-purple-300 font-bold border border-purple-500/20">
-                        +{s.distFrom52WLow}% off low
-                      </span>
-                      <button
-                        onClick={() => launchBacktest(s.id, s.date)}
-                        className="p-1 rounded bg-[#1e1e21] hover:bg-[#27272a] text-white"
-                        title="Backtest"
-                      >
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
+        </section>
       )}
 
-      {['option_chain', 'volume_profile', 'gtt_bracket', 'basis_spreads'].includes(activeTab) && (!latestDataCutoff || selectedDate !== latestDataCutoff) && <div role="status" className="text-xs text-amber-300">These latest-only models do not support the selected historical cutoff.</div>}
-      {/* TAB 3: DERIVATIVES OPEN INTEREST & PCR SENTIMENT */}
-      {activeTab === 'derivatives_oi' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {/* Long Build Up */}
-            <div className="bg-[#171719] border border-emerald-500/30 rounded-2xl p-3.5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-emerald-400 flex items-center gap-1">
-                  <TrendingUp className="w-3.5 h-3.5" /> Long Build-Up
-                </span>
-                <span className="text-[10px] font-mono text-neutral-400">Price ▲ | OI ▲</span>
-              </div>
-              <p className="text-[10px] text-neutral-400">Aggressive institutional buying & expanding positions</p>
-              <div className="space-y-1.5 pt-1">
-                {movers?.derivativesBuildup.longBuildup.slice(0, 4).map(s => (
-                  <div
-                    key={`long_buildup_${s.id}_${s.ticker}`}
-                    onClick={() => launchBacktest(s.id, s.date)}
-                    className="p-2 bg-[#151517] rounded-lg border border-[rgba(236,236,237,0.08)] hover:border-emerald-500/40 cursor-pointer flex justify-between text-xs"
-                  >
-                    <span className="font-bold text-white">{s.ticker}</span>
-                    <span className="text-emerald-400 font-mono font-semibold">+{s.changePercent}% (OI +{s.oiChangePercent}%)</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Short Covering */}
-            <div className="bg-[#171719] border border-cyan-500/30 rounded-2xl p-3.5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-cyan-400 flex items-center gap-1">
-                  <Zap className="w-3.5 h-3.5" /> Short Covering
-                </span>
-                <span className="text-[10px] font-mono text-neutral-400">Price ▲ | OI ▼</span>
-              </div>
-              <p className="text-[10px] text-neutral-400">Bears rushing to buy back & close short contracts</p>
-              <div className="space-y-1.5 pt-1">
-                {movers?.derivativesBuildup.shortCovering.slice(0, 4).map(s => (
-                  <div
-                    key={`short_covering_${s.id}_${s.ticker}`}
-                    onClick={() => launchBacktest(s.id, s.date)}
-                    className="p-2 bg-[#151517] rounded-lg border border-[rgba(236,236,237,0.08)] hover:border-cyan-500/40 cursor-pointer flex justify-between text-xs"
-                  >
-                    <span className="font-bold text-white">{s.ticker}</span>
-                    <span className="text-cyan-400 font-mono font-semibold">+{s.changePercent}% (OI {s.oiChangePercent}%)</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Short Build Up */}
-            <div className="bg-[#171719] border border-rose-500/30 rounded-2xl p-3.5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-rose-400 flex items-center gap-1">
-                  <TrendingDown className="w-3.5 h-3.5" /> Short Build-Up
-                </span>
-                <span className="text-[10px] font-mono text-neutral-400">Price ▼ | OI ▲</span>
-              </div>
-              <p className="text-[10px] text-neutral-400">Fresh short positions created with downside momentum</p>
-              <div className="space-y-1.5 pt-1">
-                {movers?.derivativesBuildup.shortBuildup.slice(0, 4).map(s => (
-                  <div
-                    key={`short_buildup_${s.id}_${s.ticker}`}
-                    onClick={() => launchBacktest(s.id, s.date)}
-                    className="p-2 bg-[#151517] rounded-lg border border-[rgba(236,236,237,0.08)] hover:border-rose-500/40 cursor-pointer flex justify-between text-xs"
-                  >
-                    <span className="font-bold text-white">{s.ticker}</span>
-                    <span className="text-rose-400 font-mono font-semibold">{s.changePercent}% (OI +{s.oiChangePercent}%)</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Long Unwinding */}
-            <div className="bg-[#171719] border border-amber-500/30 rounded-2xl p-3.5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-amber-400 flex items-center gap-1">
-                  <TrendingUpDown className="w-3.5 h-3.5" /> Long Unwinding
-                </span>
-                <span className="text-[10px] font-mono text-neutral-400">Price ▼ | OI ▼</span>
-              </div>
-              <p className="text-[10px] text-neutral-400">Profit booking by bullish position holders</p>
-              <div className="space-y-1.5 pt-1">
-                {movers?.derivativesBuildup.longUnwinding.slice(0, 4).map(s => (
-                  <div
-                    key={`long_unwind_${s.id}_${s.ticker}`}
-                    onClick={() => launchBacktest(s.id, s.date)}
-                    className="p-2 bg-[#151517] rounded-lg border border-[rgba(236,236,237,0.08)] hover:border-amber-500/40 cursor-pointer flex justify-between text-xs"
-                  >
-                    <span className="font-bold text-white">{s.ticker}</span>
-                    <span className="text-amber-400 font-mono font-semibold">{s.changePercent}% (OI {s.oiChangePercent}%)</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
+      {(modelModeUnavailable || modelPending) && (
+        <ScannerUnavailablePanel
+          title={activeTab === 'option_chain' ? "Option chain isn't available" : 'The ' + latestOnlyLabel + ' view is a fictional demo model'}
+          why={activeTab === 'option_chain'
+            ? "Stragy only shows real observed data, and there's no real option-chain feed yet."
+            : dataEvidence?.mode === 'real'
+              ? 'This server is running real observed market data, so model-only derivatives are disabled. No observed derivative, synthetic price or live quote is substituted here.'
+              : 'Model-only fields are demo values, not observed derivatives. Nothing here is live or an observed quote.'}
+          actionLabel="Back to Top gainers & losers"
+          onAction={() => setActiveTab('movers')}
+        />
       )}
 
       {/* TAB: OPTION CHAIN & GREEKS */}
-      {activeTab === 'option_chain' && (!!latestDataCutoff && selectedDate === latestDataCutoff) && (
+      {activeTab === 'option_chain' && !latestOnlyUnavailable && !modelModeUnavailable && !modelPending && (
         <OptionChainScanner key={contextKey} onSelectStockAndBacktest={symbolId => launchBacktest(symbolId)} />
       )}
 
       {/* TAB: VOLUME PROFILE & MICROSTRUCTURE VWAP */}
-      {activeTab === 'volume_profile' && (!!latestDataCutoff && selectedDate === latestDataCutoff) && (
+      {activeTab === 'volume_profile' && !latestOnlyUnavailable && !modelModeUnavailable && !modelPending && (
         <VolumeProfileScanner key={contextKey} onSelectStockAndBacktest={symbolId => launchBacktest(symbolId)} />
       )}
 
       {/* TAB: AUTOMATED GTT BRACKET & TRAILING STOP-LOSS ORDER CALCULATOR */}
-      {activeTab === 'gtt_bracket' && (!!latestDataCutoff && selectedDate === latestDataCutoff) && (
+      {activeTab === 'gtt_bracket' && !latestOnlyUnavailable && !modelModeUnavailable && !modelPending && (
         <GttBracketCalculator key={contextKey} onSelectStockAndBacktest={symbolId => launchBacktest(symbolId)} />
       )}
 
       {/* TAB: CASH VS FUTURES BASIS & CALENDAR SPREAD SCANNER */}
-      {activeTab === 'basis_spreads' && (!!latestDataCutoff && selectedDate === latestDataCutoff) && (
+      {activeTab === 'basis_spreads' && !latestOnlyUnavailable && !modelModeUnavailable && !modelPending && (
         <BasisSpreadScanner key={contextKey} onSelectStockAndBacktest={symbolId => launchBacktest(symbolId)} />
       )}
 
       {/* TAB 4: MARKET BREADTH & SECTOR HEATMAP */}
       {activeTab === 'breadth_sectors' && (
-        <div className="space-y-4">
-          {/* Breadth Overview */}
-          {movers && (
-            <div className="bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl p-4 sm:p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-white">NSE Market Breadth (Advances vs Declines)</h3>
-                <span className="text-xs font-mono font-bold text-neutral-300">
-                  ADR: <span className="text-cyan-400">{movers.marketBreadth.advanceDeclineRatio}</span> ({movers.marketBreadth.bullishPercent}% Bullish)
-                </span>
-              </div>
-
-              {/* Progress Bar */}
-              <div className="w-full h-4 bg-[#151517] rounded-full overflow-hidden flex border border-[rgba(236,236,237,0.08)]">
-                <div
-                  style={{ width: `${movers.marketBreadth.bullishPercent}%` }}
-                  className="h-full bg-gradient-to-r from-emerald-600 to-emerald-400 flex items-center justify-center text-[10px] font-bold text-[#101012]"
-                >
-                  {movers.marketBreadth.advances} Advancing
-                </div>
-                <div
-                  style={{ width: `${100 - movers.marketBreadth.bullishPercent}%` }}
-                  className="h-full bg-gradient-to-r from-rose-600 to-rose-400 flex items-center justify-center text-[10px] font-bold text-white"
-                >
-                  {movers.marketBreadth.declines} Declining
-                </div>
-              </div>
+        <section aria-label="Market breadth and sectors" className="space-y-3">
+          <div className="rounded-xl border border-white/8 bg-[#171719] p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-sm font-medium text-neutral-100">Market breadth</h3>
+              <span className="st-meta st-tnum text-[var(--text-3)]">
+                {movers ? `${scannerNumber(movers.marketBreadth.advanceDeclineRatio, 2)} advance/decline · ${scannerNumber(movers.marketBreadth.bullishPercent, 1)}% bullish` : 'Not reported'}
+              </span>
             </div>
-          )}
-
-          {/* Sector Heatmap Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {movers?.sectorHeatmap.map(sec => (
-              <div
-                key={sec.sector}
-                className="p-4 bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl space-y-3 hover:border-[rgba(236,236,237,0.12)] transition-all"
-              >
-                <div className="flex items-start justify-between">
-                  <div>
-                    <h4 className="font-bold text-sm text-white">{sec.sector}</h4>
-                    <span className="text-[11px] text-neutral-400">{sec.count} Constituents</span>
-                  </div>
-                  <div
-                    className={`text-sm font-extrabold font-mono px-2.5 py-1 rounded-lg ${
-                      sec.avgChangePercent >= 0
-                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                        : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                    }`}
-                  >
-                    {sec.avgChangePercent >= 0 ? '+' : ''}{sec.avgChangePercent}%
-                  </div>
+            {movers ? (
+              <>
+                <div className="mt-3 flex h-2 w-full overflow-hidden rounded-full bg-[#101012]" role="img" aria-label={`${movers.marketBreadth.advances} advancing, ${movers.marketBreadth.declines} declining, ${movers.marketBreadth.unchanged} unchanged`}>
+                  <div style={{ width: `${movers.marketBreadth.bullishPercent}%` }} className="h-full bg-emerald-400/80" />
+                  <div style={{ width: `${100 - movers.marketBreadth.bullishPercent}%` }} className="h-full bg-rose-400/70" />
                 </div>
-
-                <div className="flex items-center justify-between text-xs text-neutral-400 pt-2 border-t border-[rgba(236,236,237,0.08)]">
-                  <span className="text-emerald-400 font-semibold">{sec.advances} Advancing</span>
-                  <span className="text-rose-400 font-semibold">{sec.declines} Declining</span>
+                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                  <span className="text-emerald-300">{movers.marketBreadth.advances} advancing</span>
+                  <span className="text-rose-300">{movers.marketBreadth.declines} declining</span>
+                  <span className="text-neutral-500">{movers.marketBreadth.unchanged} unchanged</span>
                 </div>
-              </div>
-            ))}
+              </>
+            ) : (
+              <p className="mt-3 text-[11px] text-neutral-500">Breadth is unavailable for this context; nothing is inferred.</p>
+            )}
           </div>
-        </div>
+
+          <div className="overflow-hidden rounded-xl border border-white/8 bg-[#171719]">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-white/8 px-4 py-3">
+              <h3 className="text-sm font-medium text-neutral-100">Sectors</h3>
+              <span className="st-meta st-tnum text-[var(--text-3)]">{movers?.sectorHeatmap.length ?? 0} groups</span>
+            </div>
+            {!movers?.sectorHeatmap.length ? (
+              <p className="px-4 py-8 text-center text-xs text-neutral-400">Sector breadth unavailable: no evaluated price coverage.</p>
+            ) : (
+              <ul className="divide-y divide-white/6">
+                {movers.sectorHeatmap.map(sec => (
+                  <li key={sec.sector} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm text-neutral-100">{sec.sector}</p>
+                      <p className="text-[11px] text-neutral-500">{sec.count} constituents · {sec.advances} advancing · {sec.declines} declining</p>
+                    </div>
+                    <span className={'st-tnum text-xs ' + (sec.avgChangePercent >= 0 ? 'text-[var(--up)]' : 'text-[var(--down)]')}>
+                      {scannerPercent(sec.avgChangePercent)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
       )}
 
       {/* TAB 5: TECHNICAL REGIMES */}
       {activeTab === 'trends' && (
-        <div className="space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-neutral-400 px-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span>
-                Showing <strong className="text-white">{filteredTrends.length}</strong> active {currentUniverseConfig.shortLabel} constituents
-              </span>
-              {filteredTrends.length > TREND_ITEMS_PER_PAGE && (
-                <span className="text-[11px] px-2 py-0.5 rounded-md bg-[#1e1e21] text-amber-300 font-mono">
-                  Page {currentPageSafe} of {totalTrendPages} ({paginatedTrends.length} shown)
-                </span>
-              )}
+        <section aria-label="Technical regimes" className="space-y-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
+            <div>
+              <h3 className="st-title font-semibold text-[var(--text-1)]">Technical regimes</h3>
+              <p className="st-meta mt-1 text-[var(--text-3)]">
+                {filteredTrends.length} {filteredTrends.length === 1 ? 'stock' : 'stocks'} · {shortDay(rankingSession)} close. Live prices shown separately.
+              </p>
             </div>
-            
-            {/* Quick Filter Chips */}
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex flex-wrap items-center gap-1">
               {(['ALL', 'BULLISH', 'OVERSOLD', 'BREAKOUT', 'GOLDEN_CROSS'] as const).map(f => (
                 <button
                   key={f}
-                  onClick={() => {
-                    setTrendFilter(f);
-                    setTrendPage(1);
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${
-                    trendFilter === f
-                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                      : 'bg-[#151517] text-neutral-400 border border-[rgba(236,236,237,0.08)] hover:text-white'
-                  }`}
+                  type="button"
+                  onClick={() => setTrendFilter(f)}
+                  aria-pressed={trendFilter === f}
+                  className={'rounded-md border px-2 py-1 text-[11px] transition-colors ' + (trendFilter === f ? 'border-[#a8c7fa]/40 bg-white/[0.06] text-neutral-100' : 'border-white/10 text-neutral-400 hover:bg-white/[0.03] hover:text-neutral-200')}
                 >
-                  {f === 'ALL' && 'All Regimes'}
-                  {f === 'BULLISH' && '🔥 Strong Bullish'}
-                  {f === 'OVERSOLD' && '⚡ RSI < 40 Dip'}
-                  {f === 'BREAKOUT' && '🚀 Breakout'}
-                  {f === 'GOLDEN_CROSS' && '✨ Golden Cross'}
+                  {f === 'ALL' && 'All regimes'}
+                  {f === 'BULLISH' && 'Strong bullish'}
+                  {f === 'OVERSOLD' && 'RSI below 40'}
+                  {f === 'BREAKOUT' && 'Breakout'}
+                  {f === 'GOLDEN_CROSS' && 'Golden cross'}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Quick Search across 2000+ Universe */}
           <div className="relative">
-            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-500" />
+            <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-500" aria-hidden="true" />
             <input
               type="text"
               value={trendSearchQuery}
-              onChange={e => {
-                setTrendSearchQuery(e.target.value);
-                setTrendPage(1);
-              }}
-              placeholder={`Search across ${trends.length > 0 ? trends.length : '2,000+'} stocks (e.g. RELIANCE, TCS, TATAMOTORS, HDFCBANK, ZOMATO, or sector)...`}
-              className="w-full pl-9 pr-24 py-2 bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-xl text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-amber-500/60 focus:ring-1 focus:ring-amber-500/30"
+              onChange={e => setTrendSearchQuery(e.target.value)}
+              placeholder={`Search ${trends.length > 0 ? trends.length : 'the'} evaluated symbols (ticker, name or sector)`}
+              aria-label="Search technical regimes"
+              className="w-full rounded-lg border border-white/12 bg-[#171719] py-2 pl-9 pr-16 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-[#a8c7fa]/60 focus:outline-none"
             />
             {trendSearchQuery && (
               <button
-                onClick={() => {
-                  setTrendSearchQuery('');
-                  setTrendPage(1);
-                }}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-neutral-400 hover:text-white bg-[#1e1e21] px-2 py-0.5 rounded-md"
+                type="button"
+                onClick={() => setTrendSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md px-2 py-1 text-[11px] text-neutral-400 hover:bg-white/5 hover:text-neutral-200"
               >
                 Clear
               </button>
@@ -1213,233 +1383,139 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
           </div>
 
           {isLoadingTrends ? (
-            <div className="p-16 text-center border border-dashed border-[rgba(236,236,237,0.08)] rounded-2xl bg-[#171719]/30 text-neutral-400 space-y-3">
-              <div className="w-8 h-8 border-2 border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
-              <p className="text-xs">Loading available price data and evaluating trends; coverage may be partial.</p>
+            <div role="status" className="rounded-[var(--r-card)] border border-[var(--line)] bg-[var(--surface-1)] px-4 py-4 text-xs text-[var(--text-3)]">
+              Loading available price data and evaluating regimes; coverage may be partial.
             </div>
           ) : filteredTrends.length === 0 ? (
-            <div className="p-12 text-center border border-[rgba(236,236,237,0.08)] rounded-2xl bg-[#171719]/30 text-neutral-400 space-y-2">
-              <Search className="w-6 h-6 text-neutral-500 mx-auto" />
-              <p className="text-sm font-semibold text-neutral-300">{marketEvaluated > 0 ? `No matching stocks in the evaluated subset for "${trendSearchQuery}"` : 'Trends unavailable: no evaluated price coverage.'}</p>
-              <p className="text-xs text-neutral-500">{marketEvaluated > 0 ? 'Try searching for a different symbol or clear your filter' : 'Reload the snapshot to retry unavailable data.'}</p>
+            <div className="rounded-[var(--r-card)] border border-[var(--line)] bg-[var(--surface-1)] px-4 py-4 text-xs text-[var(--text-3)]">
+              <p className="text-sm text-[var(--text-1)]">{marketEvaluated > 0 ? `No matching stocks in the evaluated subset for "${trendSearchQuery}"` : 'Trends unavailable: no evaluated price coverage.'}</p>
+              {marketEvaluated === 0 ? (
+                <button type="button" onClick={retryActiveView} className="mt-2 underline hover:text-neutral-200">Retry market snapshot</button>
+              ) : (
+                <p className="mt-1 text-[11px]">Try a different ticker, or clear the filter.</p>
+              )}
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {paginatedTrends.map(t => (
-                  <div
-                    key={`trend_${t.id}_${t.ticker}`}
-                    className="p-4 bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl hover:border-amber-500/40 transition-all space-y-3 shadow-sm"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-extrabold text-base text-white">{t.ticker}</span>
-                          <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded border ${
-                            t.exchange === 'BSE' 
-                              ? 'bg-sky-500/10 text-sky-400 border-sky-500/30' 
-                              : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                          }`}>
-                            {t.exchange || 'NSE'}
-                          </span>
-                          <span className="text-[10px] px-2 py-0.5 rounded bg-[#1e1e21] text-neutral-300 font-medium">
-                            {t.sector}
-                          </span>
-                          {(t.formattedDate || t.date) && (
-                            <span className="text-[10px] px-2 py-0.5 rounded bg-[#151517] border border-[rgba(236,236,237,0.08)] text-neutral-400 font-mono flex items-center gap-1">
-                              <Calendar className="w-2.5 h-2.5 text-neutral-500" />
-                              {t.formattedDate || t.date}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-neutral-400 mt-0.5">{t.name}</p>
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        <div className="font-mono font-extrabold text-base text-white">
-                          ₹{t.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                        </div>
-                        <div
-                          className={`text-xs font-bold flex items-center justify-end gap-1 ${
-                            t.changePercent >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          {t.changePercent >= 0 ? <TrendingUp className="w-3.5 h-3.5" /> : <TrendingDown className="w-3.5 h-3.5" />}
-                          <span>{t.changePercent >= 0 ? '+' : ''}{t.changePercent}%</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between p-2.5 bg-[#151517] border border-[rgba(236,236,237,0.08)] rounded-xl text-[11px]">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`w-2 h-2 rounded-full ${
-                            t.trend === 'STRONG_BULLISH'
-                              ? 'bg-emerald-400 animate-pulse'
-                              : t.trend === 'BULLISH'
-                              ? 'bg-emerald-500'
-                              : t.trend === 'OVERSOLD_REVERSAL'
-                              ? 'bg-amber-400'
-                              : 'bg-rose-400'
-                          }`}
-                        />
-                        <span className="font-semibold text-neutral-200">{t.trendLabel}</span>
-                      </div>
-                      <span className="font-mono font-bold text-amber-400 text-[10px] uppercase">
-                        {t.signalLabel}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-4 gap-2 text-center text-[10px] font-mono p-2 bg-[#151517]/40 rounded-xl border border-[rgba(236,236,237,0.08)]/60">
-                      <div>
-                        <span className="text-neutral-500 block text-[9px]">RSI (14)</span>
-                        <span className={`font-bold ${t.rsi > 65 ? 'text-emerald-400' : t.rsi < 35 ? 'text-amber-400' : 'text-neutral-300'}`}>
-                          {t.rsi}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-neutral-500 block text-[9px]">20 EMA</span>
-                        <span className="text-neutral-300 font-semibold">₹{t.ema20}</span>
-                      </div>
-                      <div>
-                        <span className="text-neutral-500 block text-[9px]">50 SMA</span>
-                        <span className="text-neutral-300 font-semibold">₹{t.sma50}</span>
-                      </div>
-                      <div>
-                        <span className="text-neutral-500 block text-[9px]">Day High/Low</span>
-                        <span className="text-neutral-400">{t.high} / {t.low}</span>
-                      </div>
-                    </div>
-
-                    <button
-                      onClick={() => launchBacktest(t.id, t.date)}
-                      className="w-full py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500 text-amber-400 hover:text-[#101012] font-bold text-xs border border-amber-500/30 flex items-center justify-center gap-1.5 transition-all shadow-sm group"
-                    >
-                      <span>⚡ Backtest Active Strategy on {t.ticker}</span>
-                      <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              {/* Pagination Controls */}
-              {totalTrendPages > 1 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-[#171719]/80 border border-[rgba(236,236,237,0.08)] rounded-xl text-xs text-neutral-400">
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setTrendPage(p => Math.max(1, p - 1))}
-                      disabled={currentPageSafe <= 1}
-                      className="px-3 py-1.5 rounded-lg bg-[#1e1e21] hover:bg-[#27272a] disabled:opacity-40 disabled:pointer-events-none text-white font-medium flex items-center gap-1 transition-all"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                      <span>Previous</span>
-                    </button>
-                    <button
-                      onClick={() => setTrendPage(p => Math.min(totalTrendPages, p + 1))}
-                      disabled={currentPageSafe >= totalTrendPages}
-                      className="px-3 py-1.5 rounded-lg bg-[#1e1e21] hover:bg-[#27272a] disabled:opacity-40 disabled:pointer-events-none text-white font-medium flex items-center gap-1 transition-all"
-                    >
-                      <span>Next</span>
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs text-neutral-400">
-                      Page <strong className="text-white">{currentPageSafe}</strong> of <strong className="text-white">{totalTrendPages}</strong>
-                    </span>
-                    <span className="text-neutral-500">•</span>
-                    <span className="text-neutral-400">{filteredTrends.length} total matching stocks</span>
-                  </div>
-                </div>
-              )}
+              <DataTable
+                caption="Technical regimes"
+                columns={trendColumns}
+                rows={filteredTrends}
+                rowKey={t => 'trend_' + t.id + '_' + t.ticker}
+                initialLimit={20}
+                fitMobile
+                empty="No matching stocks in the evaluated subset."
+              />
             </>
           )}
-        </div>
+        </section>
       )}
 
       {/* TAB 6: STRATEGY SCREENER MATCHES */}
       {activeTab === 'strategy_matches' && (
-        <div className="space-y-3">
-          {scanResult && !scanError && (
-            <div className="flex items-center justify-between text-xs text-neutral-400 px-1">
-              <span>
-                Evaluated <strong className="text-white">{scanResult.succeeded}</strong> symbols in the requested subset • Found{' '}
-                <strong className="text-emerald-400">{scanResult.succeeded > 0 ? scanResult.matched : 'unavailable'}</strong> matching trigger setups. Unavailable: {scanResult.unavailable}; failed: {scanResult.failed}.
-              </span>
-              <span className="text-[11px] font-mono text-neutral-500">Source: {scanResult.dataSource} · not live</span>
+        <section aria-label="Strategy matches" className="space-y-3">
+          <div className="space-y-2 px-1">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="st-title font-semibold text-[var(--text-1)]">{scanTitle}</h3>
+              <span className="st-meta text-[var(--text-3)]">{scanRunning ? (selectedDate ? fullDay(selectedDate) : 'Latest close') : strategySession ? shortDay(strategySession) + ' close' : 'Latest close'}</span>
             </div>
+            <p className="st-meta leading-5 text-[var(--text-3)]">
+              {strategySession ? `Stocks where every entry rule is true on the ${shortDay(strategySession)} close.` : 'Stocks where every entry rule is true on the latest close.'}
+            </p>
+            {(strategy.rules?.entry ?? []).length > 0 ? (
+              <ul className="space-y-1">
+                {(strategy.rules?.entry ?? []).map((rule, index) => (
+                  <li key={index} className="st-table-text leading-5 text-[var(--text-2)]">{plainRule(rule, strategy.indicators)}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="st-meta text-[var(--text-3)]">No entry conditions are defined in this strategy.</p>
+            )}
+            {(strategy.rules?.exit ?? []).length > 0 && (
+              <p className="st-meta leading-5 text-[var(--text-3)]">
+                Exit: <span className="text-[var(--text-2)]">{(strategy.rules?.exit ?? []).map(rule => plainRule(rule, strategy.indicators)).join(' · ')}</span>
+              </p>
+            )}
+          </div>
+
+          {scanResult && !scanError && (
+            <p className="st-meta px-1 leading-5 text-[var(--text-3)]">
+              Evaluated {scanResult.succeeded} symbols · found <span className="text-[var(--text-1)]">{scanResult.succeeded > 0 ? scanResult.matched : 'unavailable'}</span> matches · {scanResult.unavailable} unavailable · {scanResult.failed} failed
+              {' · '}{scanSourceLine(scanResult)} · {shortDay(scanResult.asOf || dataCutoff)} close
+            </p>
           )}
 
-          {isScanning ? (
-            <div className="p-16 text-center border border-dashed border-[rgba(236,236,237,0.08)] rounded-2xl bg-[#171719]/30 text-neutral-400 space-y-3">
-              <div className="w-8 h-8 border-2 border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
-              <p className="text-xs">Evaluating technical rules against universe...</p>
+          {scanRunning ? (
+            <div role="status" className="rounded-[var(--r-card)] border border-[var(--line)] bg-[var(--surface-1)] px-4 py-10 text-center st-meta text-[var(--text-3)]">
+              <p>{scanSlow
+                ? 'Still scanning · Angel One allows 2 requests a second'
+                : `Scanning ${currentUniverseConfig.shortLabel} with your strategy… This can take up to 4 minutes on a cold load.`}</p>
+              {!scanSlow && <p className="mt-1">Coverage may be partial.</p>}
             </div>
           ) : !scanError && scanResult && scanResult.matches.length > 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {scanResult.matches.map((m, idx) => (
-                <div
-                  key={`scan_${m.symbolId}_${m.ticker}_${idx}`}
-                  className="p-4 bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl hover:border-amber-500/40 transition-all space-y-3 shadow-sm"
-                >
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-extrabold text-base text-white">{m.ticker}</span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#1e1e21] text-neutral-400 font-medium">
-                          {m.sector}
-                        </span>
+            <ul className="divide-y divide-[var(--line)] border-t border-[var(--line)]">
+              {scanResult.matches.map((m, idx) => {
+                const evidence = m.matchedRules.slice(0, 3).map((r, ruleIndex) => {
+                  const entryRule = r.ruleIndex !== undefined ? strategy.rules?.entry?.[r.ruleIndex] : undefined;
+                  const format = evidenceFormatter(entryRule, strategy.indicators ?? []);
+                  return (
+                    <li key={ruleIndex} className="flex flex-wrap gap-x-2 text-xs leading-5 text-[var(--text-2)]">
+                      <span aria-hidden="true" className="text-[var(--up)]">✓</span>
+                      <span>{entryRule ? plainRule(entryRule, strategy.indicators ?? []) : r.rule}</span>
+                      <span className="st-tnum text-[var(--text-3)]">· {format(r.actualLeft)} vs {format(r.actualRight)}</span>
+                    </li>
+                  );
+                });
+                return (
+                  <li key={'scan_' + m.symbolId + '_' + m.ticker + '_' + idx} className="space-y-2 py-3">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-x-2">
+                          <span className="text-sm font-medium text-[var(--text-1)]">{m.ticker}</span>
+                          <span className="st-meta text-[var(--text-3)]">{m.sector}</span>
+                        </div>
+                        <p className="st-meta truncate text-[var(--text-3)]">{m.name}</p>
                       </div>
-                      <p className="text-xs text-neutral-400 mt-0.5">{m.name}</p>
+                      <div className="shrink-0 text-right">
+                        <div className="st-tnum text-xs text-[var(--text-1)]">{scannerPrice(m.lastClose)}</div>
+                        <div className={'st-tnum text-[11px] ' + (m.changePercent >= 0 ? 'text-[var(--up)]' : 'text-[var(--down)]')}>{scannerPercent(m.changePercent)}</div>
+                      </div>
                     </div>
-
-                    <div className="text-right">
-                      <div className="font-mono font-bold text-base text-white">₹{m.lastClose.toFixed(2)}</div>
-                      <div className={`text-xs font-semibold ${m.changePercent >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {m.changePercent >= 0 ? '+' : ''}{m.changePercent}%
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="p-2.5 bg-[#151517]/70 border border-[rgba(236,236,237,0.08)] rounded-xl space-y-1.5 text-[11px]">
-                    <span className="text-[10px] font-bold text-emerald-400 flex items-center gap-1 uppercase tracking-wider">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Entry Rule Verified:
-                    </span>
-                    {m.matchedRules.map((r, idx) => (
-                      <div key={idx} className="flex justify-between text-neutral-300">
-                        <span className="font-mono text-neutral-400">{r.rule}</span>
-                        <span className="font-mono font-semibold text-emerald-400">
-                          Actual: {r.actualLeft} vs {r.actualRight}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-
-                  <button
-                    onClick={() => launchBacktest(m.symbolId, m.lastDate)}
-                    className="w-full py-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500 text-amber-400 hover:text-[#101012] font-bold text-xs border border-amber-500/30 flex items-center justify-center gap-1.5 transition-all shadow-sm group"
-                  >
-                    <span>Load & Run Backtest on {m.ticker}</span>
-                    <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
-                  </button>
-                </div>
-              ))}
-            </div>
+                    <ul className="space-y-0.5">
+                      {evidence}
+                      {m.matchedRules.length > 3 && <li className="st-meta text-[var(--text-3)]">and {m.matchedRules.length - 3} more conditions</li>}
+                    </ul>
+                    <button
+                      type="button"
+                      onClick={() => launchBacktest(m.symbolId, m.lastDate)}
+                      className="inline-flex min-h-9 items-center rounded-[var(--r-btn)] border border-[var(--line)] px-2.5 py-1 text-xs text-[var(--text-2)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--text-1)]"
+                      title={'Run the active strategy on ' + m.ticker + ' now'}
+                    >
+                      Backtest {m.ticker}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           ) : (
-            <div className="p-12 text-center border border-dashed border-[rgba(236,236,237,0.08)] rounded-2xl bg-[#171719]/30 text-neutral-500 text-xs space-y-2">
+            <div className="rounded-[var(--r-card)] border border-[var(--line)] bg-[var(--surface-1)] px-4 py-4 st-meta text-[var(--text-3)]">
               <p>{scanError ? 'Strategy scan failed. Results are unavailable; retry the scan.' : scanResult && scanResult.succeeded > 0 && scanResult.matched === 0 ? `No matches in the ${scanResult.succeeded} evaluated symbols. This does not establish no matches across the full universe.` : 'Strategy results unavailable: no evaluated coverage was reported.'}</p>
-              {!scanError && <button type="button" onClick={() => void runScan()} className="underline text-amber-400">Retry strategy scan</button>}
-              <button
-                onClick={() => setActiveTab('movers')}
-                className="px-3 py-1.5 rounded-lg bg-[#1e1e21] text-amber-400 font-semibold text-xs border border-[rgba(236,236,237,0.12)] hover:bg-[#27272a]"
-              >
-                Switch to Top Gainers / Losers View
-              </button>
+              {!scanError && <button type="button" onClick={() => void runScan()} className="mt-2 underline hover:text-[var(--text-1)]">Retry strategy scan</button>}
+              <div className="mt-3">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('movers')}
+                  className="rounded-[var(--r-btn)] border border-[var(--line)] px-3 py-1.5 text-[11px] text-[var(--text-2)] hover:border-[var(--line-strong)]"
+                >
+                  Back to top gainers & losers
+                </button>
+              </div>
             </div>
           )}
-        </div>
+        </section>
       )}
+
+      </>)}
 
       {/* Interactive Full Calendar Modal */}
       <TradingCalendarModal
@@ -1448,7 +1524,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
         selectedDate={selectedDate || dataCutoff}
         onSelectDate={(date) => handleDateChange(date)}
         availableDates={coveredTradingDates}
-        activeUniverseLabel={currentUniverseConfig.label}
+        activeUniverseLabel={currentUniverseConfig.shortLabel}
         totalAssetsCount={trends.length}
       />
     </div>

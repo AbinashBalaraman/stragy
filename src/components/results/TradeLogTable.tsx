@@ -1,153 +1,131 @@
 import React, { useState } from 'react';
 import { TradeRecord, SymbolMeta } from '../../shared/strategy/types';
-import { ArrowUpRight, ArrowDownRight } from 'lucide-react';
+import { formatDate, formatINR, formatPercent } from '../../shared/format';
+import { DataTable, type DataColumn } from '../common/DataTable';
 
 interface TradeLogTableProps {
   trades: TradeRecord[];
   symbol?: SymbolMeta;
 }
 
-export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
-  const [filter, setFilter] = useState<'ALL' | 'WINS' | 'LOSSES'>('ALL');
-  const [currentPage, setCurrentPage] = useState(1);
-  const pageSize = 10;
+const exitReasonLabel = (reason: TradeRecord['exitReason']): string => {
+  switch (reason) {
+    case 'TAKE_PROFIT': return 'Target hit';
+    case 'STOP_LOSS': return 'Stop loss';
+    case 'TRAILING_STOP': return 'Trailing stop';
+    case 'MAX_DRAWDOWN': return 'Drawdown cutoff';
+    case 'RULE_EXIT': return 'Rule exit';
+    default: return 'End of period';
+  }
+};
 
-  const filteredTrades = trades.filter(t => {
-    if (filter === 'WINS') return t.netPnl > 0;
-    if (filter === 'LOSSES') return t.netPnl <= 0;
+/** Return on the entry notional after fees, so its sign matches net P&L. */
+const netReturnPercent = (trade: TradeRecord): number => {
+  const notional = Math.abs(trade.entryPrice * trade.quantity);
+  return notional > 0 ? (trade.netPnl / notional) * 100 : trade.pnlPercent;
+};
+
+type Filter = 'ALL' | 'WINS' | 'LOSSES';
+
+export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
+  const [filter, setFilter] = useState<Filter>('ALL');
+  const filteredTrades = trades.filter(trade => {
+    if (filter === 'WINS') return trade.netPnl > 0;
+    if (filter === 'LOSSES') return trade.netPnl <= 0;
     return true;
   });
 
-  const totalPages = Math.ceil(filteredTrades.length / pageSize) || 1;
-  const paginatedTrades = filteredTrades.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const columns: DataColumn<TradeRecord>[] = [
+    {
+      key: 'id',
+      header: 'Trade',
+      className: 'max-sm:px-1.5',
+      render: trade => <span className="font-medium text-[var(--text-1)]">{trade.id}</span>,
+    },
+    {
+      key: 'entry',
+      header: 'Entry',
+      className: 'max-sm:px-1.5',
+      render: trade => (
+        <>
+          <span className="st-tnum">{formatINR(trade.entryPrice)}</span>
+          <span className="st-meta block text-[var(--text-3)]">{formatDate(trade.entryDate)}</span>
+        </>
+      ),
+    },
+    {
+      key: 'exit',
+      header: 'Exit',
+      className: 'max-sm:px-1.5',
+      render: trade => (
+        <>
+          <span className="st-tnum">{formatINR(trade.exitPrice)}</span>
+          <span className="st-meta block text-[var(--text-3)] max-sm:hidden">{formatDate(trade.exitDate)}</span>
+          <span className="st-meta block text-[var(--text-3)] sm:hidden">{exitReasonLabel(trade.exitReason)}</span>
+        </>
+      ),
+    },
+    { key: 'quantity', header: 'Qty', align: 'right', hideOnMobile: true, render: trade => trade.quantity },
+    { key: 'holding', header: 'Held', align: 'right', hideOnMobile: true, render: trade => `${trade.holdingDays}d` },
+    { key: 'reason', header: 'Exit reason', hideOnMobile: true, render: trade => <span className="text-[var(--text-2)]">{exitReasonLabel(trade.exitReason)}</span> },
+    {
+      key: 'net',
+      header: 'Net P&L',
+      align: 'right',
+      className: 'max-sm:px-1.5',
+      render: trade => {
+        const win = trade.netPnl > 0;
+        return (
+          <>
+            <span className={'st-tnum whitespace-nowrap font-medium ' + (win ? 'text-[var(--up)]' : 'text-[var(--down)]')}>
+              {formatINR(trade.netPnl, { signed: true })}
+            </span>
+            <span className="st-meta block text-[var(--text-3)]" title="Return on entry value after fees">
+              {formatPercent(netReturnPercent(trade), { signed: true, decimals: 2 })}
+            </span>
+          </>
+        );
+      },
+    },
+  ];
 
-  const getExitReasonBadge = (reason: TradeRecord['exitReason']) => {
-    switch (reason) {
-      case 'TAKE_PROFIT':
-        return <span className="px-2 py-0.5 rounded bg-[#a8c7fa]/10 text-[#a8c7fa] border border-[#a8c7fa]/20 text-[10px] font-bold">Target Hit</span>;
-      case 'STOP_LOSS':
-        return <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 text-[10px] font-bold">Stop Loss</span>;
-      case 'TRAILING_STOP':
-        return <span className="px-2 py-0.5 rounded bg-[#a8c7fa]/10 text-[#a8c7fa] border border-[#a8c7fa]/20 text-[10px] font-bold">Trailing Stop</span>;
-      case 'MAX_DRAWDOWN':
-        return <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[10px] font-bold">Drawdown Cutoff</span>;
-      case 'RULE_EXIT':
-        return <span className="px-2 py-0.5 rounded bg-purple-500/10 text-purple-400 border border-purple-500/20 text-[10px] font-bold">Rule Trigger</span>;
-      default:
-        return <span className="px-2 py-0.5 rounded bg-[#1e1e21] text-neutral-400 text-[10px]">End of Period</span>;
-    }
-  };
+  const filterButton = (value: Filter, label: string, count: number) => (
+    <button
+      key={value}
+      type="button"
+      aria-pressed={filter === value}
+      onClick={() => setFilter(value)}
+      className={'rounded-[var(--r-btn)] px-2.5 py-1 text-xs transition-colors ' + (filter === value ? 'bg-white/[0.08] font-medium text-[var(--text-1)]' : 'text-[var(--text-3)] hover:bg-white/[0.04] hover:text-[var(--text-2)]')}
+    >
+      {label} ({count})
+    </button>
+  );
 
   return (
-    <div className="p-4 sm:p-6 bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[rgba(236,236,237,0.08)] pb-3.5">
+    <section aria-labelledby="trade-log-title" className="space-y-3 rounded-[var(--r-card)] border border-[var(--line)] bg-[var(--surface-1)] p-4 sm:p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h3 className="font-syne font-bold text-sm text-[#ececed]">Trade Execution Log & Journal</h3>
-          <p className="text-[11px] text-[rgba(236,236,237,0.5)]">Total {trades.length} Executed Trade Cycles (Next-Bar Open Execution)</p>
+          <h2 id="trade-log-title" className="st-title font-semibold text-[var(--text-1)]">Trade log</h2>
+          <p className="st-meta mt-0.5 text-[var(--text-3)]">
+            {trades.length} closed trade {trades.length === 1 ? 'cycle' : 'cycles'} · signals fill at the next open
+          </p>
         </div>
-
-        <div className="flex items-center gap-1.5 bg-[#1e1e21] p-1 rounded-xl border border-[rgba(236,236,237,0.08)] text-xs">
-          <button
-            type="button"
-            onClick={() => { setFilter('ALL'); setCurrentPage(1); }}
-            className={`px-3 py-1 rounded-lg font-semibold transition-all ${filter === 'ALL' ? 'bg-[#a8c7fa] text-[#101012] font-bold shadow-sm' : 'text-neutral-400 hover:text-white'}`}
-          >
-            All ({trades.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => { setFilter('WINS'); setCurrentPage(1); }}
-            className={`px-3 py-1 rounded-lg font-semibold transition-all ${filter === 'WINS' ? 'bg-[#a8c7fa] text-[#101012] font-bold shadow-sm' : 'text-neutral-400 hover:text-white'}`}
-          >
-            Wins ({trades.filter(t => t.netPnl > 0).length})
-          </button>
-          <button
-            type="button"
-            onClick={() => { setFilter('LOSSES'); setCurrentPage(1); }}
-            className={`px-3 py-1 rounded-lg font-semibold transition-all ${filter === 'LOSSES' ? 'bg-rose-500 text-white font-bold shadow-sm' : 'text-neutral-400 hover:text-white'}`}
-          >
-            Losses ({trades.filter(t => t.netPnl <= 0).length})
-          </button>
+        <div className="flex items-center gap-1" role="group" aria-label="Trade filter">
+          {filterButton('ALL', 'All', trades.length)}
+          {filterButton('WINS', 'Wins', trades.filter(trade => trade.netPnl > 0).length)}
+          {filterButton('LOSSES', 'Losses', trades.filter(trade => trade.netPnl <= 0).length)}
         </div>
       </div>
 
-      {/* Table */}
-      <div className="overflow-x-auto">
-        <table className="w-full text-xs text-left">
-          <thead className="bg-[#151517] text-[rgba(236,236,237,0.5)] font-semibold text-[11px] uppercase tracking-wider">
-            <tr>
-              <th className="p-3">ID</th>
-              <th className="p-3">Entry Date / Price</th>
-              <th className="p-3">Exit Date / Price</th>
-              <th className="p-3">Qty</th>
-              <th className="p-3">Holding</th>
-              <th className="p-3">Exit Reason</th>
-              <th className="p-3 text-right">Net PnL (₹ / %)</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[rgba(236,236,237,0.06)]">
-            {paginatedTrades.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="p-6 text-center text-neutral-500">
-                  No trades match the selected filter.
-                </td>
-              </tr>
-            ) : (
-              paginatedTrades.map(t => {
-                const isWin = t.netPnl > 0;
-                return (
-                  <tr key={t.id} className="hover:bg-white/[0.02] transition-colors">
-                    <td className="p-3 font-mono text-neutral-400 font-semibold">{t.id}</td>
-                    <td className="p-3">
-                      <div className="font-mono text-[#ececed]">₹{t.entryPrice?.toFixed(2)}</div>
-                      <div className="text-[10px] text-neutral-500">{t.entryDate}</div>
-                    </td>
-                    <td className="p-3">
-                      <div className="font-mono text-[#ececed]">₹{t.exitPrice?.toFixed(2)}</div>
-                      <div className="text-[10px] text-neutral-500">{t.exitDate}</div>
-                    </td>
-                    <td className="p-3 font-mono text-[#ececed]">{t.quantity}</td>
-                    <td className="p-3 text-neutral-400 font-mono">{t.holdingDays}d</td>
-                    <td className="p-3">{getExitReasonBadge(t.exitReason)}</td>
-                    <td className="p-3 text-right">
-                      <div className={`font-mono font-bold flex items-center justify-end gap-0.5 ${isWin ? 'text-[#a8c7fa]' : 'text-rose-400'}`}>
-                        {isWin ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownRight className="w-3.5 h-3.5" />}
-                        <span>{isWin ? '+' : ''}₹{t.netPnl?.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
-                      </div>
-                      <div className={`text-[10px] font-mono ${isWin ? 'text-[#a8c7fa]/80' : 'text-rose-400/80'}`}>
-                        {isWin ? '+' : ''}{t.pnlPercent?.toFixed(2)}%
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between pt-3 border-t border-[rgba(236,236,237,0.08)] text-xs text-neutral-400">
-          <span>Page {currentPage} of {totalPages}</span>
-          <div className="flex gap-1.5">
-            <button
-              disabled={currentPage <= 1}
-              onClick={() => setCurrentPage(p => p - 1)}
-              className="px-3 py-1 rounded bg-[#1e1e21] disabled:opacity-40 text-[#ececed]"
-            >
-              Previous
-            </button>
-            <button
-              disabled={currentPage >= totalPages}
-              onClick={() => setCurrentPage(p => p + 1)}
-              className="px-3 py-1 rounded bg-[#1e1e21] disabled:opacity-40 text-[#ececed]"
-            >
-              Next
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
+      <DataTable
+        caption={`Trade log, ${filteredTrades.length} trades`}
+        columns={columns}
+        rows={filteredTrades}
+        rowKey={trade => trade.id}
+        initialLimit={10}
+        fitMobile
+        empty="No trades match the selected filter."
+      />
+    </section>
   );
 };

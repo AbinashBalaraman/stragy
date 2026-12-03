@@ -14,3 +14,14 @@ src/test/.tmp/
 
 .cache/
 .cache-test-*/
+
+# Provider manager secrets and saved settings (never commit keys)
+data/ai-providers.json
+data/.provider-secrets-key
+.neon
+
+# Durable job records and engine state (SQLite, local only)
+.data/
+
+# live voice service local venv
+services/voice-live/.venv/

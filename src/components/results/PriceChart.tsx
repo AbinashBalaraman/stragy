@@ -10,6 +10,19 @@ import {
   ReferenceDot
 } from 'recharts';
 import { OHLCVBar, TradeRecord, IndicatorConfig, SymbolMeta } from '../../shared/strategy/types';
+import { formatDate, formatINR } from '../../shared/format';
+
+/** "2026-11-16" -> "Nov 26" for the chart's month ticks. */
+export const monthYearTick = (value: unknown): string => {
+  if (typeof value !== 'string' || value.length < 7) return value ? String(value) : '';
+  const date = new Date(value + 'T00:00:00Z');
+  if (!Number.isFinite(date.getTime())) return value;
+  return date.toLocaleDateString('en-GB', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+};
+
+/** Distinct overlay strokes, kept clear of close (#ececed), supertrend
+ * (#a8c7fa) and the entry/exit dots. */
+const OVERLAY_COLORS = ['#f6c453', '#7fd1ca', '#c792ea', '#9ccc65', '#f78c6c'];
 
 interface PriceChartProps {
   bars?: OHLCVBar[];
@@ -54,6 +67,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({
           point[ind.id] = safeIndData[ind.id]?.[idx] ?? null;
         } else if (ind.type === 'BBANDS') {
           point[`${ind.id}_upper`] = safeIndData[`${ind.id}_upper`]?.[idx] ?? null;
+          point[`${ind.id}_middle`] = safeIndData[`${ind.id}_middle`]?.[idx] ?? null;
           point[`${ind.id}_lower`] = safeIndData[`${ind.id}_lower`]?.[idx] ?? null;
         }
       }
@@ -66,33 +80,33 @@ export const PriceChart: React.FC<PriceChartProps> = ({
 
   if (safeBars.length === 0) {
     return (
-      <div className="p-8 bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl text-center text-neutral-400 text-xs">
+      <div className="st-card-surface p-4 text-xs text-[var(--text-3)]">
         No price action bars available to display.
       </div>
     );
   }
 
   return (
-    <div className="p-4 sm:p-6 bg-[#171719] border border-[rgba(236,236,237,0.08)] rounded-2xl space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[rgba(236,236,237,0.08)] pb-3.5">
+    <div className="st-card-surface space-y-4 p-4 sm:p-6">
+      <div className="flex flex-col justify-between gap-2 border-b border-[var(--line)] pb-3 sm:flex-row sm:items-center">
         <div className="flex items-center gap-2 flex-wrap">
-          <h3 className="font-syne font-bold text-sm sm:text-base text-[#ececed]">Price Action & Execution Map</h3>
-          <span className="text-xs text-[#a8c7fa] font-mono font-semibold px-2 py-0.5 rounded bg-[rgba(168,199,250,0.1)] border border-[rgba(168,199,250,0.25)]">
+          <h3 className="st-title font-semibold text-[var(--text-1)]">Price and executions</h3>
+          <span className="st-meta rounded bg-[var(--surface-2)] px-2 py-0.5 text-[var(--text-2)]">
             {displayTicker}
           </span>
-          <span className="text-[11px] text-[rgba(236,236,237,0.5)] font-mono hidden sm:inline">
-            ({safeTrades.length} Signals • {profitableTrades} Profitable)
+          <span className="st-meta hidden text-[var(--text-3)] sm:inline">
+            {safeTrades.length} signals · {profitableTrades} profitable
           </span>
         </div>
 
-        <div className="flex items-center gap-3 text-xs text-[rgba(236,236,237,0.6)] shrink-0">
-          <div className="flex items-center gap-1.5 font-mono">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#a8c7fa] shadow-sm shadow-[#a8c7fa]/50" />
-            <span className="text-[#a8c7fa] font-semibold">Buy Entry</span>
+        <div className="flex shrink-0 items-center gap-3 text-xs text-[var(--text-3)]">
+          <div className="flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-[#a8c7fa]" />
+            <span className="text-[var(--text-2)]">Buy entry</span>
           </div>
-          <div className="flex items-center gap-1.5 font-mono">
+          <div className="flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-[#ff4d4d] shadow-sm shadow-[#ff4d4d]/50" />
-            <span className="text-[#ff4d4d] font-semibold">Sell Exit</span>
+            <span className="text-[#ff4d4d] font-semibold">Sell exit</span>
           </div>
         </div>
       </div>
@@ -105,7 +119,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({
               dataKey="date"
               stroke="#6b7280"
               fontSize={10}
-              tickFormatter={val => (typeof val === 'string' && val.length > 5 ? val.slice(5) : val || '')}
+              tickFormatter={monthYearTick}
               minTickGap={30}
             />
             <YAxis
@@ -123,9 +137,10 @@ export const PriceChart: React.FC<PriceChartProps> = ({
                 color: '#ececed',
                 boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.7)'
               }}
+              labelFormatter={label => formatDate(String(label))}
               formatter={(val: any, name: string) => [
-                typeof val === 'number' ? `₹${val.toFixed(2)}` : val ?? '-',
-                (name || '').toUpperCase()
+                typeof val === 'number' ? formatINR(val) : val ?? '-',
+                (name || '').toLowerCase()
               ]}
             />
             <Line
@@ -134,21 +149,87 @@ export const PriceChart: React.FC<PriceChartProps> = ({
               stroke="#ececed"
               strokeWidth={1.8}
               dot={false}
+              isAnimationActive={false}
               name="Close Price"
             />
 
-            {/* Overlays */}
-            {safeIndicators.some(i => i?.type === 'SUPERTREND') && (
-              <Line
-                type="monotone"
-                dataKey="supertrend"
-                stroke="#a8c7fa"
-                strokeWidth={1.5}
-                strokeDasharray="4 2"
-                dot={false}
-                name="Supertrend"
-              />
-            )}
+            {/* Indicator overlays: every configured series that has data keys
+                in chartData must actually render (EMA/SMA/BBANDS were once
+                computed here but silently dropped). Warmup nulls stay gaps. */}
+            {safeIndicators.map((ind, idx) => {
+              if (!ind || !ind.id) return null;
+              const color = OVERLAY_COLORS[idx % OVERLAY_COLORS.length];
+              if (ind.type === 'SUPERTREND') {
+                return (
+                  <Line
+                    key={ind.id}
+                    type="monotone"
+                    dataKey="supertrend"
+                    stroke="#a8c7fa"
+                    strokeWidth={1.5}
+                    strokeDasharray="4 2"
+                    dot={false}
+                    isAnimationActive={false}
+                    connectNulls={false}
+                    name="Supertrend"
+                  />
+                );
+              }
+              if (ind.type === 'EMA' || ind.type === 'SMA') {
+                return (
+                  <Line
+                    key={ind.id}
+                    type="monotone"
+                    dataKey={ind.id}
+                    stroke={color}
+                    strokeWidth={1.3}
+                    dot={false}
+                    isAnimationActive={false}
+                    connectNulls={false}
+                    name={ind.id}
+                  />
+                );
+              }
+              if (ind.type === 'BBANDS') {
+                return (
+                  <React.Fragment key={ind.id}>
+                    <Line
+                      type="monotone"
+                      dataKey={`${ind.id}_upper`}
+                      stroke={color}
+                      strokeWidth={1}
+                      strokeDasharray="3 2"
+                      dot={false}
+                      isAnimationActive={false}
+                      connectNulls={false}
+                      name={`${ind.id} upper`}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey={`${ind.id}_middle`}
+                      stroke={color}
+                      strokeWidth={1}
+                      dot={false}
+                      isAnimationActive={false}
+                      connectNulls={false}
+                      name={`${ind.id} middle`}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey={`${ind.id}_lower`}
+                      stroke={color}
+                      strokeWidth={1}
+                      strokeDasharray="3 2"
+                      dot={false}
+                      isAnimationActive={false}
+                      connectNulls={false}
+                      name={`${ind.id} lower`}
+                    />
+                  </React.Fragment>
+                );
+              }
+              return null;
+            })}
 
             {/* Trades Entry and Exit Reference Dots */}
             {safeTrades.map(t => (

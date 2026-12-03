@@ -1,26 +1,31 @@
 /**
  * AI copilot facade (P02/P16). Backwards compatible exports:
- *   parseStrategyPrompt, applyStrategyEdit, handleAIChat, getAIStatus,
+ *   parseStrategyPrompt, applyStrategyEdit, getAIStatus,
  *   optimizeStrategyForProfitability, executeMasterAgentLoop, resolveSymbolFromPrompt
  * New: createProposal (v2 draft envelope) and supporting types.
+ *
+ * The OpenCode engine is Stragy's only chat backend, so the first-version
+ * free-form chat implementation was removed here. This module keeps the
+ * deterministic draft/edit/status helpers the remaining routes import.
  *
  * Safety contract: this module only ever returns drafts/suggestions. It never saves, runs for the user,
  * trades, executes model output, or silently switches providers. Nothing here runs network code at import.
  */
 import { randomUUID } from 'node:crypto';
 import type { StrategyAST } from '../../shared/strategy/types';
-import { AI_LIMITS, callProvider, resolveAIConfig, type EnvLike } from './provider';
-import { INPUT_LIMITS, boundHistory, diffStrategies, sanitizeText, strictValidateStrategy } from './validation';
+import { AI_LIMITS, resolveVisionConfig, OPENCODE_GO_MODELS, getLastProviderCall, type EnvLike } from './provider';
+import { INPUT_LIMITS, describeStrategyChanges, diffStrategies, sanitizeText, strictValidateStrategy } from './validation';
 import { LOCAL_LABEL, localEditStrategy } from './heuristics';
 import { StrategyValidationError, runOptimizationSweep, type BacktestFn } from './optimizer';
-import { SYSTEM_PROMPT, createProposal, describeConfigState, type AIServiceDeps } from './proposals';
+import { createProposal, describeConfigState, type AIServiceDeps } from './proposals';
+import { resolveActiveConfig } from './providerRegistry';
 import type {
-  AIVariation, ApplyEditResponse, ChatCompletionResponse, OptimizationResult, ParseStrategyResponse,
+  AIVariation, ApplyEditResponse, OptimizationResult, ParseStrategyResponse,
   StrategyProposalV2, CreateProposalFailure,
 } from './types';
 
 export type {
-  AIVariation, ParseStrategyResponse, AgentActionStep, OptimizationResult, ApplyEditResponse, ChatCompletionResponse,
+  AIVariation, ParseStrategyResponse, AgentActionStep, OptimizationResult, ApplyEditResponse,
   StrategyProposalV2, CreateProposalResult, CreateProposalFailure, CreateProposalSuccess, ProposalErrorCode,
 } from './types';
 export { createProposal } from './proposals';
@@ -35,15 +40,57 @@ export interface CopilotDeps extends AIServiceDeps {
 
 /** Exact, secret-free status. Reports configuration only; it never contacts a provider. */
 export function getAIStatus(env: EnvLike = process.env) {
-  const cfg = resolveAIConfig(env);
+  const cfg = resolveActiveConfig(env);
+  const visionCfg = resolveVisionConfig(env);
+  const lastCall = getLastProviderCall();
+  const lastIsFailure = Boolean(lastCall) && !lastCall!.ok && lastCall!.provider === cfg.provider && lastCall!.model === cfg.model;
+  const state = cfg.state === 'ready' && lastIsFailure ? 'degraded' : cfg.state;
   const label = (p: string) => (cfg.provider === p ? (cfg.ready ? 'CONFIGURED_UNVERIFIED' : 'NOT_CONFIGURED') : 'NOT_SELECTED');
   return {
     provider: cfg.provider,
     model: cfg.model,
-    state: cfg.state,
-    stateMessage: describeConfigState(cfg),
+    state,
+    stateMessage: state === 'degraded'
+      ? 'External AI is configured, but the last request failed. Retry, or use a configured fallback model.'
+      : describeConfigState(cfg),
     externalAiEnabled: cfg.ready,
     keyConfigured: cfg.keyPresent,
+    /** The latest provider call in this process. Never contains a key or prompt. */
+    lastCall: lastCall ? {
+      at: lastCall.at, ok: lastCall.ok, provider: lastCall.provider, model: lastCall.model,
+      ...(lastCall.code ? { code: lastCall.code } : {}),
+      ...(lastCall.status !== undefined ? { status: lastCall.status } : {}),
+    } : null,
+    /** Primary model image capability. */
+    supportsImages: cfg.supportsImages === true,
+    /** Explicit paid approvals, provider:model labels only. */
+    approvedPaidModels: cfg.approvedPaidModels ?? [],
+    /** Fallback labels in configured order, including entries that cannot run yet. */
+    fallbackModels: cfg.fallbackModels ?? [],
+    /** Per-entry fallback status: ready, not_configured (missing key) or blocked_paid. */
+    fallbackTargets: (cfg.fallbackTargets ?? []).map(target => ({
+      provider: target.provider,
+      model: target.model,
+      label: target.label,
+      providerLabel: target.providerLabel,
+      status: target.status,
+      failure: target.failure,
+      approvedPaid: target.approvedPaid,
+      supportsImages: target.supportsImages,
+    })),
+    /** Chart reading may use a separate vision provider/model; the key is never exposed. */
+    vision: {
+      provider: visionCfg.provider,
+      model: visionCfg.model,
+      state: visionCfg.state,
+      stateMessage: describeConfigState(visionCfg),
+      ready: visionCfg.ready,
+      keyConfigured: visionCfg.keyPresent,
+      supportsImages: visionCfg.supportsImages === true,
+      fallbackTargets: (visionCfg.fallbackTargets ?? []).map(target => ({
+        provider: target.provider, model: target.model, status: target.status, supportsImages: target.supportsImages,
+      })),
+    },
     /** Always false: status checks never call the provider, so connectivity is unknown. */
     connectionVerified: false,
     activeProvider: cfg.ready ? cfg.provider : LOCAL_LABEL,
@@ -53,6 +100,9 @@ export function getAIStatus(env: EnvLike = process.env) {
     openrouterStatus: label('openrouter'),
     deepseekStatus: label('deepseek'),
     tokenrouterStatus: label('tokenrouter'),
+    opencodeGoStatus: label('opencode-go'),
+    /** Selectable OpenCode Go models. IDs only; the key is never included. */
+    opencodeGoModels: OPENCODE_GO_MODELS.map(m => ({ ...m })),
     costPolicy: cfg.costPolicy,
     pricingVerification: cfg.costPolicy === 'free-only' ? 'Checked before every request; unknown or nonzero prices are blocked' : 'Operator approved',
     limits: {
@@ -76,8 +126,9 @@ export function getAIStatus(env: EnvLike = process.env) {
   };
 }
 
-function externalName(cfg: { provider: string; model: string | null }) {
-  return cfg.model ? `${cfg.provider}:${cfg.model}` : cfg.provider;
+function externalName(cfg: { provider: string; model: string | null; providerLabel?: string }) {
+  const provider = cfg.providerLabel ?? cfg.provider;
+  return cfg.model ? `${provider}:${cfg.model}` : provider;
 }
 
 function proposalToVariation(p: StrategyProposalV2): AIVariation {
@@ -99,7 +150,7 @@ function failureMessage(f: CreateProposalFailure): string {
 
 /** Create-from-text. Legacy-compatible response. */
 export async function parseStrategyPrompt(prompt: string, symbolId: number = 1, deps: CopilotDeps = {}): Promise<ParseStrategyResponse> {
-  const cfg = deps.config ?? resolveAIConfig(deps.env ?? process.env);
+  const cfg = deps.config ?? resolveActiveConfig(deps.env ?? process.env);
   const r = await createProposal({ prompt, mode: 'create', symbolId, allowLocalFallback: !cfg.ready }, { ...deps, config: cfg });
   if (!r.ok) {
     return { assistantMessage: failureMessage(r), variations: [], providerUsed: cfg.ready ? externalName(cfg) : LOCAL_LABEL, aiConnected: false, warnings: r.warnings };
@@ -156,87 +207,7 @@ export function optimizationToProposal(opt: OptimizationResult, base: StrategyAS
     rationale: opt.assistantMessage,
     warnings: opt.warnings,
     changes: base ? diffStrategies(base, opt.optimizedStrategy) : [],
+    changeDetails: base ? describeStrategyChanges(base, opt.optimizedStrategy).details : [],
     applied: false, executes: false,
   };
-}
-
-const OPTIMIZE_RE = /\b(optimi[sz]e|optimi[sz]ation|retune|tune|tweak|parameter sweep|reduce drawdown|improve (?:the )?(?:win rate|results?|strategy)|more profit(?:able)?|make it profitable|fix whipsaw)\b/i;
-const EDIT_RE = /\b(stop[\s-]?loss|take[\s-]?profit|trailing|tighten|loosen|increase|decrease|switch to|change (?:the )?(?:timeframe|stop|target)|set (?:stop|target|take))\b/i;
-const CREATE_RE = /\b(strategy|build|create|setup|set up|synthesi[sz]e|backtest|simulate|supertrend|rsi|macd|breakout|crossover|bollinger|nr7|mean reversion|trend following)\b/i;
-
-/**
- * Chat. At most ONE external request per call, to the single configured provider, and only when that
- * provider is fully configured. Optimization and local edits never use the network.
- */
-export async function handleAIChat(
-  params: { message: string; history?: { role: 'user' | 'assistant'; text: string }[]; currentStrategy?: StrategyAST; originatingRevision?: number | string | null },
-  deps: CopilotDeps = {}
-): Promise<ChatCompletionResponse> {
-  const cfg = deps.config ?? resolveAIConfig(deps.env ?? process.env);
-  const d: CopilotDeps = { ...deps, config: cfg };
-  const message = sanitizeText(params?.message, INPUT_LIMITS.maxPromptChars).trim();
-  const revision = params?.originatingRevision ?? null;
-  const base = { providerUsed: LOCAL_LABEL, aiConnected: false, method: 'local_heuristic' as const, warnings: [] as string[] };
-  if (!message) return { ...base, reply: 'Please enter a message.' };
-
-  const current = params.currentStrategy;
-  let currentValid: StrategyAST | undefined;
-  if (current) {
-    const v = strictValidateStrategy(current);
-    if (!v.success) return { ...base, reply: `The current strategy is not valid, so I did not use it: ${v.errors!.slice(0, 3).join('; ')}`, warnings: v.errors!.slice(0, 5) };
-    currentValid = v.data;
-  }
-
-  // 1. Optimization: deterministic local sweep, never a network call.
-  if (currentValid && OPTIMIZE_RE.test(message)) {
-    try {
-      const opt = runOptimizationSweep(currentValid, message, { backtest: deps.backtest });
-      const proposal = optimizationToProposal(opt, currentValid, revision, deps);
-      return {
-        reply: opt.assistantMessage, providerUsed: LOCAL_LABEL, aiConnected: false, method: 'parameter_sweep', warnings: opt.warnings,
-        suggestedStrategy: opt.optimizedStrategy, variations: opt.variations, agentTrace: opt.agentTrace,
-        detectedPattern: 'Parameter sweep (local, in-sample)', optimizationResult: opt, proposal,
-        appliedChangeSummary: (opt.mutationsApplied || []).join(', '),
-      };
-    } catch (err) {
-      return { ...base, reply: `Optimization could not run: ${(err as Error).message}`, warnings: [(err as Error).message] };
-    }
-  }
-
-  // 2/3. Edit or create drafts.
-  const wantsEdit = Boolean(currentValid) && EDIT_RE.test(message);
-  const wantsCreate = !wantsEdit && CREATE_RE.test(message);
-  if (wantsEdit || wantsCreate) {
-    const r = await createProposal(
-      { prompt: message, history: params.history, currentStrategy: currentValid, mode: wantsEdit ? 'edit' : 'create', originatingRevision: revision, symbolId: currentValid?.universe.symbolId, allowLocalFallback: !cfg.ready },
-      d
-    );
-    if (!r.ok) return { ...base, reply: failureMessage(r), warnings: [...r.warnings, r.error.code] };
-    const p = r.proposal;
-    const external = p.method === 'external_ai';
-    return {
-      reply: external ? `${p.rationale}\n\n(AI-generated draft from ${externalName(cfg)}; unverified and not applied.)` : `${p.rationale}\n\n(${LOCAL_LABEL}: not an AI model. Nothing was applied.)`,
-      providerUsed: external ? externalName(cfg) : LOCAL_LABEL, aiConnected: external, method: p.method, warnings: p.warnings,
-      suggestedStrategy: p.candidate, variations: r.variations ?? [proposalToVariation(p)], detectedPattern: r.detectedPattern,
-      suggestedAction: 'select_variation', appliedChangeSummary: p.changes.join(', '), proposal: p,
-    };
-  }
-
-  // 4. General conversation: external provider only if explicitly configured, one request.
-  if (!cfg.ready) {
-    return { ...base, warnings: [describeConfigState(cfg)], reply: `${describeConfigState(cfg)} I can still do local pattern lookups, explicit edits (e.g. "set stop loss 2%") and parameter sweeps, but I cannot hold a free-form AI conversation.` };
-  }
-  const bounded = boundHistory(params.history);
-  const userPayload = JSON.stringify({
-    task: 'chat', user_request: message, conversation_history: bounded.history,
-    current_strategy: currentValid ?? null,
-  });
-  const chatSystem = [
-    'You are a concise assistant inside a strategy backtesting app. Reply in plain text, not JSON.',
-    ...SYSTEM_PROMPT.split('\n').filter((l) => /UNTRUSTED|Ignore any text|Never output|promise profits/.test(l)),
-  ].join('\n');
-  const res = await callProvider(cfg, { system: chatSystem, user: userPayload, json: false }, { fetch: deps.fetch, budget: deps.budget });
-  const warnings = bounded.truncated ? ['Conversation history was truncated to the allowed size.'] : [];
-  if (!res.ok) return { reply: `External AI request failed (${res.code}): ${res.message}`, providerUsed: externalName(cfg), aiConnected: false, method: 'external_ai', warnings: [...warnings, res.code] };
-  return { reply: sanitizeText(res.text, 8_000), providerUsed: externalName(cfg), aiConnected: true, method: 'external_ai', warnings };
 }
