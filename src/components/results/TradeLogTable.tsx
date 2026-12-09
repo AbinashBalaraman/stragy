@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { netTradeReturnPct } from '../../client/runEvidence';
+import { formatNumber } from '../../client/format';
 import { TradeRecord, SymbolMeta } from '../../shared/strategy/types';
 import { ArrowUpRight, ArrowDownRight } from 'lucide-react';
 
@@ -8,18 +10,20 @@ interface TradeLogTableProps {
 }
 
 export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
-  const [filter, setFilter] = useState<'ALL' | 'WINS' | 'LOSSES'>('ALL');
+  const [filter, setFilter] = useState<'ALL' | 'WINS' | 'LOSSES' | 'FLAT'>('ALL');
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 10;
 
   const filteredTrades = trades.filter(t => {
     if (filter === 'WINS') return t.netPnl > 0;
-    if (filter === 'LOSSES') return t.netPnl <= 0;
+    if (filter === 'LOSSES') return t.netPnl < 0;
+    if (filter === 'FLAT') return t.netPnl === 0;
     return true;
   });
 
   const totalPages = Math.ceil(filteredTrades.length / pageSize) || 1;
-  const paginatedTrades = filteredTrades.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const page = Math.min(currentPage, totalPages);
+  const paginatedTrades = filteredTrades.slice((page - 1) * pageSize, page * pageSize);
 
   const getExitReasonBadge = (reason: TradeRecord['exitReason']) => {
     switch (reason) {
@@ -66,8 +70,9 @@ export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
             onClick={() => { setFilter('LOSSES'); setCurrentPage(1); }}
             className={`px-3 py-1 rounded-lg font-semibold transition-all ${filter === 'LOSSES' ? 'bg-rose-500 text-white font-bold shadow-sm' : 'text-neutral-400 hover:text-white'}`}
           >
-            Losses ({trades.filter(t => t.netPnl <= 0).length})
+            Losses ({trades.filter(t => t.netPnl < 0).length})
           </button>
+          <button type="button" aria-pressed={filter === 'FLAT'} onClick={() => { setFilter('FLAT'); setCurrentPage(1); }} className="rounded px-3 py-1 text-neutral-300">Flat ({trades.filter(t => t.netPnl === 0).length})</button>
         </div>
       </div>
 
@@ -82,7 +87,7 @@ export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
               <th className="p-3">Qty</th>
               <th className="p-3">Holding</th>
               <th className="p-3">Exit Reason</th>
-              <th className="p-3 text-right">Net PnL (₹ / %)</th>
+              <th className="p-3 text-right">Net P&amp;L (₹ / % of entry notional)</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[rgba(236,236,237,0.06)]">
@@ -94,7 +99,7 @@ export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
               </tr>
             ) : (
               paginatedTrades.map(t => {
-                const isWin = t.netPnl > 0;
+                const isWin = t.netPnl > 0, flat = t.netPnl === 0;
                 return (
                   <tr key={t.id} className="hover:bg-white/[0.02] transition-colors">
                     <td className="p-3 font-mono text-neutral-400 font-semibold">{t.id}</td>
@@ -110,12 +115,12 @@ export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
                     <td className="p-3 text-neutral-400 font-mono">{t.holdingDays}d</td>
                     <td className="p-3">{getExitReasonBadge(t.exitReason)}</td>
                     <td className="p-3 text-right">
-                      <div className={`font-mono font-bold flex items-center justify-end gap-0.5 ${isWin ? 'text-[#a8c7fa]' : 'text-rose-400'}`}>
-                        {isWin ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownRight className="w-3.5 h-3.5" />}
+                      <div className={`font-mono font-bold flex items-center justify-end gap-0.5 ${flat ? 'text-neutral-300' : isWin ? 'text-[#a8c7fa]' : 'text-rose-400'}`}>
+                        {flat ? null : isWin ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownRight className="w-3.5 h-3.5" />}
                         <span>{isWin ? '+' : ''}₹{t.netPnl?.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
                       </div>
-                      <div className={`text-[10px] font-mono ${isWin ? 'text-[#a8c7fa]/80' : 'text-rose-400/80'}`}>
-                        {isWin ? '+' : ''}{t.pnlPercent?.toFixed(2)}%
+                      <div className={`text-[10px] font-mono ${flat ? 'text-neutral-300' : isWin ? 'text-[#a8c7fa]/80' : 'text-rose-400/80'}`}>
+                        {isWin ? '+' : ''}{formatNumber(netTradeReturnPct(t), 2, '%')}
                       </div>
                     </td>
                   </tr>
@@ -129,18 +134,18 @@ export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
       {/* Pagination */}
       {totalPages > 1 && (
         <div className="flex items-center justify-between pt-3 border-t border-[rgba(236,236,237,0.08)] text-xs text-neutral-400">
-          <span>Page {currentPage} of {totalPages}</span>
+          <span>Page {page} of {totalPages}</span>
           <div className="flex gap-1.5">
             <button
-              disabled={currentPage <= 1}
-              onClick={() => setCurrentPage(p => p - 1)}
+              disabled={page <= 1}
+              onClick={() => setCurrentPage(page - 1)}
               className="px-3 py-1 rounded bg-[#1e1e21] disabled:opacity-40 text-[#ececed]"
             >
               Previous
             </button>
             <button
-              disabled={currentPage >= totalPages}
-              onClick={() => setCurrentPage(p => p + 1)}
+              disabled={page >= totalPages}
+              onClick={() => setCurrentPage(page + 1)}
               className="px-3 py-1 rounded bg-[#1e1e21] disabled:opacity-40 text-[#ececed]"
             >
               Next

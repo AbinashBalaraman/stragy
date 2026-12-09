@@ -6,10 +6,11 @@ export function seededRandom(seed: number): () => number {
   let value = seed >>> 0 || 0x9e3779b9;
   return () => { value ^= value << 13; value ^= value >>> 17; value ^= value << 5; return (value >>> 0) / 4294967296; };
 }
+const nearestRank = (sorted: number[], p: number) => sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
 export function quantile(values: number[], p: number): number {
   if (!values.length || !Number.isFinite(p) || p < 0 || p > 1) throw new Error('INVALID_QUANTILE');
   const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
+  return nearestRank(sorted, p);
 }
 function emptyMonte(reason: string): MonteCarloResult {
   return { status: 'unavailable', reason, method: 'iid-daily-net-equity-bootstrap', simulationsCount: 0, percentileCurves: { p10: [], p25: [], p50: [], p75: [], p90: [] }, dates: [], medianMaxDrawdown: null, probDrawdownOver15: null, probDrawdownOver25: null, p10TerminalEquity: null, p50TerminalEquity: null, p90TerminalEquity: null };
@@ -23,16 +24,26 @@ export function bootstrapReturns(returns: number[], initialCapital: number, simu
   const rng = random ?? seededRandom(seed), horizon = returns.length, paths: number[][] = [], drawdowns: number[] = [];
   for (let s = 0; s < simulations; s++) {
     let equity = initialCapital, peak = initialCapital, dd = 0; const path = [equity];
-    for (let i = 0; i < horizon; i++) { const sample = rng(); if (!(sample >= 0 && sample < 1)) throw new Error('INVALID_RANDOM_SAMPLE'); equity *= 1 + returns[Math.floor(sample * returns.length)]; peak = Math.max(peak, equity); dd = Math.max(dd, (peak - equity) / peak * 100); path.push(equity); }
+    for (let i = 0; i < horizon; i++) { const sample = rng(); if (!(sample >= 0 && sample < 1)) throw new Error('INVALID_RANDOM_SAMPLE'); equity *= 1 + returns[Math.floor(sample * returns.length)]; if (!Number.isFinite(equity)) return emptyMonte('NONFINITE_BOOTSTRAP_PATH'); peak = Math.max(peak, equity); dd = Math.max(dd, (peak - equity) / peak * 100); path.push(equity); }
     paths.push(path); drawdowns.push(dd);
   }
-  const curve = (p: number) => Array.from({ length: horizon + 1 }, (_, i) => quantile(paths.map(path => path[i]), p));
-  const terminal = paths.map(path => path.at(-1)!);
-  return { status: 'available', method: 'iid-daily-net-equity-bootstrap/xorshift32-v1/nearest-rank', seed, simulationsCount: simulations, percentileCurves: { p10: curve(.1), p25: curve(.25), p50: curve(.5), p75: curve(.75), p90: curve(.9) }, dates: Array.from({ length: horizon + 1 }, (_, i) => 'Step ' + i), medianMaxDrawdown: quantile(drawdowns, .5), probDrawdownOver15: drawdowns.filter(d => d >= 15).length / simulations * 100, probDrawdownOver25: drawdowns.filter(d => d >= 25).length / simulations * 100, p10TerminalEquity: quantile(terminal, .1), p50TerminalEquity: quantile(terminal, .5), p90TerminalEquity: quantile(terminal, .9) };
+  // Keep RNG draws unchanged but sort each cross-section once, not once per percentile.
+  const levels = [['p10', .1], ['p25', .25], ['p50', .5], ['p75', .75], ['p90', .9]] as const;
+  const percentileCurves: MonteCarloResult['percentileCurves'] = { p10: [], p25: [], p50: [], p75: [], p90: [] };
+  for (let i = 0; i <= horizon; i++) {
+    const sorted = paths.map(path => path[i]).sort((a, b) => a - b);
+    for (const [key, p] of levels) percentileCurves[key].push(nearestRank(sorted, p));
+  }
+  return { status: 'available', method: 'iid-daily-net-equity-bootstrap/xorshift32-v1/nearest-rank', seed, simulationsCount: simulations, percentileCurves,
+    dates: Array.from({ length: horizon + 1 }, (_, i) => 'Step ' + i), medianMaxDrawdown: quantile(drawdowns, .5),
+    probDrawdownOver15: drawdowns.filter(d => d >= 15).length / simulations * 100, probDrawdownOver25: drawdowns.filter(d => d >= 25).length / simulations * 100,
+    p10TerminalEquity: percentileCurves.p10[horizon], p50TerminalEquity: percentileCurves.p50[horizon], p90TerminalEquity: percentileCurves.p90[horizon] };
 }
 export function buildRobustnessSuite(base: BacktestResponse, bars: OHLCVBar[], options: BacktestOptions, simulate: Simulator): RobustnessSuite {
   const seed = options.seed ?? 42;
-  const monteCarlo = base.trades.length ? bootstrapReturns(equityReturns(base.equityCurve), base.metrics.initialCapital, options.simulations ?? 100, seed) : emptyMonte('NO_TRADES');
+  // Equity returns include marked open positions, even when no round trip has closed.
+  const hadExposure = base.trades.length > 0 || (base.ledger?.some(fill => fill.side === 'BUY') ?? false);
+  const monteCarlo = hadExposure ? bootstrapReturns(equityReturns(base.equityCurve), base.metrics.initialCapital, options.simulations ?? 100, seed) : emptyMonte('NO_TRADES');
   const start = options.startIndex ?? 0, end = options.endIndex ?? bars.length, split = start + Math.floor((end - start) * .7);
   let trainTestSplit = emptySplit('INSUFFICIENT_WINDOW');
   if (split - start >= 2 && end - split >= 2) {

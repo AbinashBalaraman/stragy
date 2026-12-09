@@ -3,6 +3,7 @@ import { BacktestResponse, StrategyAST } from '../../shared/strategy/types';
 import { MetricsGrid } from './MetricsGrid';
 import { PriceChart } from './PriceChart';
 import { EquityCharts } from './EquityCharts';
+import { RunEvidence } from './RunEvidence';
 import { RunProvenance } from './RunProvenance';
 import { RobustnessView } from './RobustnessView';
 import { IndianCostWaterfall } from './IndianCostWaterfall';
@@ -97,6 +98,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
       </div>
 
       <RunProvenance result={result} />
+      <RunEvidence key={'evidence-' + result.backtestId} result={result} />
       {/* KPI Metrics Matrix in clean #171719 theme */}
       <MetricsGrid metrics={result.metrics} />
 
@@ -212,7 +214,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
       )}
 
       {activeTab === 'trades' && (
-        <TradeLogTable
+        <TradeLogTable key={'trades-' + result.backtestId}
           trades={result.trades}
           symbol={result.symbol}
         />

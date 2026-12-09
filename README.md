@@ -23,6 +23,8 @@ See [chat-first design and flows](docs/upgrade/chat-first-ui.md), [independent r
 - One fee-inclusive reconciled cash ledger. Slippage is embedded in fills, not charged twice.
 - Explicit warmups, bounded requested evaluation windows and nullable undefined metrics with reasons.
 - Seeded return bootstrap, independent chronological holdout windows and actual sensitivity reruns. These are exploratory diagnostics, not forecasts.
+- Results → Robustness & Monte Carlo shows the actual path count, reasons for unavailable diagnostics, and sensitivity axes in their reported units. [How to read these panels](docs/upgrade/reading-robustness.md).
+- Completed runs have local JSON evidence and trade CSV downloads. Exports preserve the run ID, source, window, fees and accounting, and do not include raw provider bars. [Audit, scope and test guide](docs/upgrade/research-evidence-audit.md).
 - Strict canonical strategy validation, documented legacy migration and explicit equality tolerance.
 - Bounded jobs, cancellation, idempotency conflicts and immutable run identity. Incompatible runs are not ranked together.
 - Local-first My Strategies: explicit save-as, rename, duplicate, immutable revisions, JSON export, trash/restore, retention limits and Web Locks conflict protection. Quota/denial failures are visible; corrupt bytes are preserved before replacement.
