@@ -14,3 +14,20 @@ describe('public Yahoo daily observations',()=>{
  it('real mode never substitutes demo bars when adapter absent',async()=>{vi.stubEnv('MARKET_PROVIDER','none');await expect(loadMarketSeries(1,{mode:'real'})).rejects.toThrow('no demo fallback');});
  it('lazily enables Yahoo with no explicit configure call',async()=>{vi.stubEnv('MARKET_PROVIDER','yahoo');const spy=vi.fn().mockResolvedValue(new Response(JSON.stringify(fixture())));vi.stubGlobal('fetch',spy);expect(spy).not.toHaveBeenCalled();const d=await loadMarketSeries(ALL_SYMBOLS.find(s=>s.ticker==='RELIANCE')!.id,{mode:'real'});expect(d.provenance.source).toBe('YAHOO_PUBLIC_CHART');expect(d.provenance.providerSymbol).toBe('RELIANCE.NS');expect(d.provenance.mode).toBe('real');});
 });
+
+it.each([
+  ['120',120], [new Date(now + 90000).toUTCString(),90],
+  ['garbage',60], ['-1',60], ['9999999999999999999',60],
+  [new Date(now - 1000).toUTCString(),60], ['999999',86400],
+])('bounds Retry-After %s from a throttled provider', async (header, seconds) => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(now);
+    const fetcher = vi.fn(async () => new Response('',{status:429,headers:{'Retry-After':header}}));
+    await expect(createYahooProvider(fetcher).load(1,new AbortController().signal))
+      .rejects.toMatchObject({code:'PROVIDER_HTTP',retryAt:now + seconds * 1000});
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});

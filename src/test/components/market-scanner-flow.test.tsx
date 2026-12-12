@@ -26,6 +26,16 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('bounded lazy market scanner flow', () => {
+  it('describes generated sessions and coverage in plain text without raw source objects', async () => {
+    market.mockResolvedValueOnce({...snapshot(), sourceCoverage: {DETERMINISTIC_DEMO_V1: 84},
+      observationDates: {earliest: '2025-01-01', latest: '2025-01-02', staleSymbols: 0}});
+    renderScanner();
+    await screen.findByText(/Coverage: 84 of 84 evaluated; 0 unavailable/);
+    const sources = await screen.findByText(/Generated sessions: 2025-01-01 to 2025-01-02/);
+    expect(sources.textContent).toContain('Generated demo data (84)');
+    expect(sources.textContent).not.toMatch(/[{]|Observed sessions/);
+  });
+
   it('labels real market prices without calling them demo and retains model-only derivatives disclosure', async () => {
     market.mockResolvedValueOnce({ ...snapshot(), mode: 'real', provenance: { mode: 'real', actualRange: { end: '2025-01-02' } }, sourceCoverage: { real: 84 } } as unknown as Awaited<ReturnType<typeof requestMarketSnapshot>>);
     renderScanner();
@@ -98,7 +108,7 @@ describe('bounded lazy market scanner flow', () => {
     expect(scan).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Reload snapshot' }));
     await waitFor(() => expect(market).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(fetch).mock.calls.map(call => call[0])).toEqual(['/api/market/dates']);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('loads scan only on Strategy Matches and cancels replaced market and scan work', async () => {

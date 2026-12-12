@@ -2,12 +2,15 @@ import type { SymbolMeta } from '../../shared/strategy/types';
 
 /** Client-side understanding of the narrow, safe follow-up intents Stragy supports. */
 export type BacktestIntent =
+  | { kind: 'workspace'; stockQuery: string | null }
   | { kind: 'backtest'; stockQuery: string | null }
   | { kind: 'negated'; stockQuery: null }
   | { kind: 'none'; stockQuery: null };
 
 const BACKTEST_WORDS = /\b(?:back[\s-]?test|re[\s-]?run|run\s+(?:a\s+)?(?:test|simulation)|test\s+(?:this|it|that|the\s+(?:screen|strategy|idea))|simulate)\b/i;
-const NEGATED_BACKTEST = /\b(?:do\s+not|don't|never|not)\b[^.!?]{0,60}\b(?:back[\s-]?test|run|test|execute)\b/i;
+// Match smart-keyboard apostrophes only for refusals, never for approvals or stock names.
+const refusalText = (text: string) => text.replace(/[‘’ʼ＇]/g, "'");
+const NEGATED_BACKTEST = /\b(?:do\s+not|don't|never|not|can't|cannot|won't|wouldn't|shouldn't)\b[^.!?]{0,60}\b(?:back[\s-]?test|re[\s-]?run|run|test|execute|simulate)\b/i;
 
 function cleanStockQuery(value: string): string {
   return value
@@ -25,8 +28,20 @@ function cleanStockQuery(value: string): string {
  */
 export function parseBacktestIntent(text: string): BacktestIntent {
   const input = text.trim();
+
+  if (NEGATED_BACKTEST.test(refusalText(input))) return { kind: 'negated', stockQuery: null };
+
+  // Only a narrow reference to the builder selects its strategy. In
+  // particular, "same for TCS" after clearing a chat is not a request to
+  // silently substitute the builder for the forgotten screen.
+  const workspace = /^(?:please\s+)?(?:back[\s-]?test|test|simulate)\s+(?:my\s+strategy|(?:my\s+|the\s+)?current\s+strategy|(?:(?:my|the|this)\s+)?(?:builder|workspace)(?:\s+(?:strategy|draft))?)(?:\s+(?:on|for)\s+([A-Za-z0-9&.'\- ]{1,80}))?[.?!]*$/i.exec(input);
+  if (workspace) {
+    const stockQuery = workspace[1] ? cleanStockQuery(workspace[1]) : null;
+    // An explicitly supplied but incomplete stock must not default to the
+    // builder's instrument.
+    return { kind: 'workspace', stockQuery };
+  }
   if (!input || !BACKTEST_WORDS.test(input)) return { kind: 'none', stockQuery: null };
-  if (NEGATED_BACKTEST.test(input)) return { kind: 'negated', stockQuery: null };
   const prepositional = /\b(?:on|for)\s+([A-Za-z0-9&.'\- ]{1,80})$/i.exec(input);
   const direct = /\b(?:back[\s-]?test|test|simulate|run)\s+([A-Za-z][A-Za-z0-9&.'\- ]{1,80})$/i.exec(input);
   const raw = prepositional?.[1] ?? direct?.[1] ?? null;
@@ -100,7 +115,7 @@ export function classifyReviewReply(text: string): ReviewReply {
   if (!input) return 'none';
   if (APPROVAL.test(input)) return 'approve';
   if (STANDALONE_REJECT.test(input)) return 'reject';
-  if (APPROVAL_LIKE.test(input) && NEGATION.test(input)) return 'reject';
+  if (APPROVAL_LIKE.test(input) && NEGATION.test(refusalText(input))) return 'reject';
   if (ASSUMPTIONS_ONLY.test(input)) return 'assumptions';
   return 'none';
 }

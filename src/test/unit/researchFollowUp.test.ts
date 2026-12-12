@@ -34,6 +34,16 @@ describe('local follow-up intent parsing', () => {
     expect(parseBacktestIntent('never backtest this')).toEqual({ kind: 'negated', stockQuery: null });
   });
 
+  it.each(["don't", 'don’t', 'don‘t', 'donʼt', 'don＇t', 'do not', 'shouldn’t'])(
+    'keeps %s negative even while a stock clarification is pending', refusal => {
+      for (const action of ['backtest', 'test', 'simulate', 're-run']) {
+        expect(parseBacktestIntent(refusal + ' ' + action + ' my strategy on TCS')).toEqual({ kind: 'negated', stockQuery: null });
+      }
+      expect(classifyReviewReply(refusal + ' run it')).toBe('reject');
+      expect(classifyReviewReply('use these assumptions but ' + refusal + ' run')).toBe('reject');
+    },
+  );
+
   it('does not claim unrelated text is a backtest intent', () => {
     expect(parseBacktestIntent('set my stop loss to 3%')).toEqual({ kind: 'none', stockQuery: null });
     expect(parseBacktestIntent('   ')).toEqual({ kind: 'none', stockQuery: null });
@@ -104,5 +114,16 @@ describe('provider failure summary', () => {
     expect(summarizeProviderFailures([
       { ticker: 'ONE' }, { ticker: 'TWO' }, { ticker: 'THREE' }, { symbolId: 42 },
     ])).toBe('4 instruments could not be evaluated (ONE, TWO, THREE, …).');
+  });
+});
+
+describe('explicit builder selection', () => {
+  it('recognizes a builder request without stealing screen or proposal references', () => {
+    expect(parseBacktestIntent('Backtest my strategy')).toEqual({kind:'workspace', stockQuery:null});
+    expect(parseBacktestIntent('Please test the current strategy on TCS.')).toEqual({kind:'workspace', stockQuery:'TCS'});
+    expect(parseBacktestIntent('simulate my builder draft for Reliance Industries')).toEqual({kind:'workspace', stockQuery:'Reliance Industries'});
+    expect(parseBacktestIntent('backtest this on RELIANCE').kind).toBe('backtest');
+    expect(parseBacktestIntent('same for TCS').kind).toBe('none');
+    expect(parseBacktestIntent('do not backtest my strategy on TCS').kind).toBe('negated');
   });
 });

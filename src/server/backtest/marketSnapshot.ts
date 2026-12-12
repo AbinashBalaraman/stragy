@@ -1,11 +1,11 @@
 import type { StockTrendData, MarketMoversData } from '../../shared/strategy/types';
 import { UNIVERSE_OPTIONS, filterSymbolsByUniverse, type MarketUniverseType } from '../data/symbols';
-import { loadMarketSeries, MarketDataError, type DataMode } from '../data/marketSeries';
+import { loadMarketSeries, recordRetryDeadline, MarketDataError, type DataMode } from '../data/marketSeries';
 import { calculateStockTrends, calculateMarketMovers } from '../data/smartApi';
 import { resolveObservedUniverse, forEachMarketSymbol, type ObservedUniverse } from '../data/observedUniverse';
 import { redact } from '../config';
 import { tradingSessionsFromDates } from '../data/realMarketData';
-export interface MarketSnapshot { trends: StockTrendData[]; movers?: MarketMoversData; errors: {symbolId:number;code:string;ticker?:string}[]; provenance?: unknown; coverage:{requested:number;succeeded:number;unavailable:number}; sourceCoverage:Record<string,number>; universe:string; requestedDate?:string; mode:DataMode; observationDates?:{earliest:string;latest:string;staleSymbols:number};membership?:Omit<ObservedUniverse,'symbols'>;warnings?:string[];status?:'complete'|'partial'|'unavailable'; }
+export interface MarketSnapshot { retryAt?: number; trends: StockTrendData[]; movers?: MarketMoversData; errors: {symbolId:number;code:string;ticker?:string}[]; provenance?: unknown; coverage:{requested:number;succeeded:number;unavailable:number}; sourceCoverage:Record<string,number>; universe:string; requestedDate?:string; mode:DataMode; observationDates?:{earliest:string;latest:string;staleSymbols:number};membership?:Omit<ObservedUniverse,'symbols'>;warnings?:string[];status?:'complete'|'partial'|'unavailable'; }
 /** Runs on the bounded computation worker, not the HTTP event loop. */
 export async function buildMarketSnapshot(universe:string,date?:string,mode:DataMode='demo'):Promise<MarketSnapshot> {
   if(!UNIVERSE_OPTIONS.some(u=>u.id===universe))throw new MarketDataError('INVALID_UNIVERSE','Unknown universe.');
@@ -17,7 +17,7 @@ export async function buildMarketSnapshot(universe:string,date?:string,mode:Data
   const observedDates=new Set<string>();
   await forEachMarketSymbol(symbols,async symbol=>{
     try{const series=await loadMarketSeries(symbol.id,{mode,asOf:date});if(series.bars.length<252)throw new MarketDataError('INSUFFICIENT_HISTORY','At least 252 bars required for the available-history snapshot indicators.');const trend=calculateStockTrends(series.bars,symbol,date);for(const bar of series.bars)observedDates.add(bar.date);const asOf=series.provenance.asOf;const dates=result.observationDates??{earliest:asOf,latest:asOf,staleSymbols:0};dates.earliest=dates.earliest<asOf?dates.earliest:asOf;dates.latest=dates.latest>asOf?dates.latest:asOf;if(series.provenance.freshness.startsWith('stale'))dates.staleSymbols++;result.observationDates=dates;result.provenance=series.provenance;result.sourceCoverage[series.provenance.source]=(result.sourceCoverage[series.provenance.source]??0)+1;result.trends.push(trend);}
-    catch(error){result.errors.push({symbolId:symbol.id,code:error instanceof MarketDataError?error.code:redact('DATA_UNAVAILABLE')});}
+    catch(error){recordRetryDeadline(result, error);result.errors.push({symbolId:symbol.id,code:error instanceof MarketDataError?error.code:redact('DATA_UNAVAILABLE')});}
   });
   result.trends.sort((a,b)=>a.id-b.id);
   result.status=result.trends.length===0?'unavailable':result.trends.length===result.coverage.requested?'complete':'partial';

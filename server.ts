@@ -1,8 +1,10 @@
 import 'dotenv/config';
+import { shareYahooBudget } from './src/server/data/yahooBudget';
 import { parseConfig } from './src/server/config';
 
 async function main() {
   const config = parseConfig();
+  if (config.DATA_MODE === 'real' && config.MARKET_PROVIDER === 'yahoo') shareYahooBudget();
   process.env.DATA_MODE = config.DATA_MODE;
   process.env.AI_PROVIDER = config.AI_PROVIDER;
   const [{ createApp }, { JobManager }, { ResearchRepository }] = await Promise.all([

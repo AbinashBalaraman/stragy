@@ -5,7 +5,26 @@ import { canonicalStrategyJSON, validateStrategy } from '../shared/strategy/sche
 import { parseMarketSnapshotResult, parseScanResult, type MarketSnapshotResult, type ScanResult } from '../shared/contracts/scanner-results';
 export type { MarketSnapshotResult, ScanResult } from '../shared/contracts/scanner-results';
 export interface RunRequestOptions { initialCapital?: number; start?: string; end?: string; asOf?: string; seed?: number; robustness?: boolean; }
-export class ApiError extends Error { constructor(message: string, public code = 'API_FAILED', public status = 0) { super(message); } }
+function recoveryMessage(code: string, message: string, waitSeconds?: number): string {
+  if (code === 'PROVIDER_HTTP' && /\bHTTP\s+429\b/i.test(message)) {
+    const wait = waitSeconds && Number.isSafeInteger(waitSeconds) && waitSeconds > 0 && waitSeconds <= 86400
+      ? 'Try again manually after ' + new Date(Date.now() + waitSeconds * 1000).toLocaleString() + ' (local time).'
+      : 'Wait before trying again manually.';
+    return 'Price history is rate-limited (HTTP 429). No generated prices were substituted. ' + wait;
+  }
+  if (['PROVIDER_UNAVAILABLE', 'PROVIDER_HTTP', 'PROVIDER_TIMEOUT', 'PROVIDER_BUSY'].includes(code)) {
+    return 'Price history is unavailable. No generated prices were substituted. Try again manually later.';
+  }
+  if (code === 'MEMBERSHIP_UNAVAILABLE') {
+    return 'The index list could not be verified. Try again later. No conclusion about matches can be drawn.';
+  }
+  return message;
+}
+export class ApiError extends Error {
+  constructor(message: string, public code = 'API_FAILED', public status = 0, retryAfter?: number) {
+    super(recoveryMessage(code, message, retryAfter));
+  }
+}
 export async function readJson(response: Response): Promise<Record<string, unknown>> {
   let raw: unknown;
   try { raw = await response.json(); } catch { throw new ApiError('The server did not return JSON.', 'INVALID_RESPONSE', response.status); }
@@ -14,7 +33,7 @@ export async function readJson(response: Response): Promise<Record<string, unkno
   if (!response.ok) {
     const error = data.error;
     const structured = error && typeof error === 'object' ? error as Record<string, unknown> : undefined;
-    throw new ApiError(typeof structured?.message === 'string' ? structured.message : typeof error === 'string' ? error : 'Request failed (' + response.status + ')', typeof structured?.code === 'string' ? structured.code : typeof data.code === 'string' ? data.code : 'API_FAILED', response.status);
+    throw new ApiError(typeof structured?.message === 'string' ? structured.message : typeof error === 'string' ? error : 'Request failed (' + response.status + ')', typeof structured?.code === 'string' ? structured.code : typeof data.code === 'string' ? data.code : 'API_FAILED', response.status, Number(response.headers?.get?.('retry-after')));
   }
   return data;
 }

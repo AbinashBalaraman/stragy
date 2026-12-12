@@ -1,6 +1,8 @@
+import { configureMarketProvider } from '../../server/data/marketSeries';
 import request, { type Response, type Test } from 'supertest';
 import type { Express } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadMarketSeries, MarketDataError } from '../../server/data/realMarketData';
 import { createApp, type AppJobService } from '../../server/app';
 import { parseConfig, type RuntimeConfig } from '../../server/config';
 import { JobManager, type ResearchPayload } from '../../server/jobs/manager';
@@ -292,4 +294,29 @@ describe('bounded offline API contracts', () => {
     expect(repository.listRuns()).toEqual([]);
     expect(jobs.enqueue).not.toHaveBeenCalled();
   });
+});
+
+it('forwards the remaining provider cooldown before enqueueing any backtest', async () => {
+  const {app, enqueue} = await setup();
+  vi.mocked(loadMarketSeries).mockRejectedValueOnce(new MarketDataError('PROVIDER_HTTP', 'Public data HTTP 429', Date.now() + 119123));
+  const failed = await bounded(request(app).post('/api/v2/backtests').send(body()));
+  errorContract(failed,503,'PROVIDER_HTTP');
+  expect(failed.headers['retry-after']).toBe('120');
+  expect(enqueue).not.toHaveBeenCalled();
+});
+
+it('returns a rounded Retry-After only for a known provider deadline', async () => {
+  const { app } = await setup({ DATA_MODE: 'real' });
+  try {
+    for (const delay of [60500, undefined, -100, Infinity]) {
+      configureMarketProvider({name:'OFFLINE_FIXTURE',load: async () => {
+        throw new MarketDataError('PROVIDER_HTTP','Unavailable', delay === undefined ? undefined : Date.now() + delay);
+      }});
+      const response = await bounded(request(app).get('/api/symbols/1/bars'));
+      errorContract(response, 503, 'PROVIDER_HTTP');
+      expect(response.headers['retry-after']).toBe(delay === 60500 ? '61' : undefined);
+    }
+  } finally {
+    configureMarketProvider();
+  }
 });

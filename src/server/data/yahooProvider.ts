@@ -1,6 +1,7 @@
+import { yahooBudget } from './yahooBudget';
 import type { OHLCVBar, SymbolMeta } from '../../shared/strategy/types';
 import path from 'node:path';
-import { readObservedCache, writeObservedCache, waitForPublicRequest } from './observedCache';
+import { readObservedCache, writeObservedCache, waitForPublicRequest, readYahooCooldown, shareYahooCooldown } from './observedCache';
 import { getSymbolById } from './symbols';
 import { MarketDataError, type MarketProvider, type ProviderObservation } from './marketSeries';
 export const ZOMATO_RENAME_SOURCE='https://nsearchives.nseindia.com/corporate/apandya_03042025182325_CML67420.pdf';
@@ -14,8 +15,13 @@ export function yahooSymbol(s:SymbolMeta):string {
 }
 function retryAt(header:string|null):number {
  const now=Date.now();
- const when=header && /^\d+$/.test(header) ? now+Number(header)*1000 : Date.parse(header??'');
- return Number.isFinite(when) && when>now ? when : now+60_000;
+ const value = header?.trim() ?? '';
+ const seconds = /^\d+$/.test(value);
+ const when = seconds ? now + Number(value) * 1000 : Date.parse(value);
+ // Date.parse accepts partial and normalized dates. Require canonical HTTP dates.
+ if (!Number.isSafeInteger(when) || when <= now || (!seconds && new Date(when).toUTCString() !== value))
+   return now + 60_000;
+ return when;
 }
 function rateLimited(until:number) {
  return new MarketDataError('PROVIDER_HTTP','Public data provider rate limited requests (HTTP 429). Try again later.',until);
@@ -58,21 +64,36 @@ export function parseYahooChart(payload:unknown,expectedSymbol:string,now=Date.n
 export function createYahooProvider(fetcher:typeof fetch=fetch,options?:{cacheDirectory?:string;minIntervalMs?:number}):MarketProvider {
  const production=process.env.NODE_ENV==='production';
  const directory=options?.cacheDirectory??(production?path.join(process.cwd(),'.cache','observed-yahoo'):undefined);
- const interval=options?.minIntervalMs??(production?1100:0);let nextRequestAt=0;
- // A throttled scan must not keep requesting each remaining ticker. This
- // cooldown is per provider instance, not shared across processes or jobs.
- let limitedUntil=0;
+ // One in-process deadline and pacing clock shared by worker threads. A
+ // writable cache additionally carries the deadline between server processes.
+ const budget = yahooBudget(options?.minIntervalMs ?? (production ? 1100 : 0));
+ async function acquireSlot(signal: AbortSignal) {
+  for (;;) {
+   signal.throwIfAborted();
+   if (directory && budget.retryAt() <= Date.now()) {
+    budget.pause(await readYahooCooldown(directory));
+    signal.throwIfAborted();
+   }
+   const deadline = budget.retryAt();
+   if (deadline > Date.now()) throw rateLimited(deadline);
+   const delay = budget.delay();
+   if (!delay) return;
+   await waitForPublicRequest(delay, signal);
+  }
+ }
  return {name:'YAHOO_PUBLIC_CHART',async load(id,signal){
   const symbol=yahooSymbol(getSymbolById(id));signal.throwIfAborted();
   if(directory){const cached=await readObservedCache(directory,id,symbol);if(cached){signal.throwIfAborted();return cached;}}
-  if(Date.now()<limitedUntil)throw rateLimited(limitedUntil);
-  const slot=Math.max(Date.now(),nextRequestAt);nextRequestAt=slot+interval;await waitForPublicRequest(slot-Date.now(),signal);
-  if(Date.now()<limitedUntil)throw rateLimited(limitedUntil);
+  await acquireSlot(signal);
+  signal.throwIfAborted();
   let response:{text:string};
   try {
    response=await boundedPublicText('https://query2.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(symbol)+'?range=2y&interval=1d&includePrePost=false',signal,2_000_000,fetcher);
   } catch(error) {
-   if(error instanceof MarketDataError && error.retryAt)limitedUntil=Math.max(limitedUntil,error.retryAt);
+   if(error instanceof MarketDataError && error.retryAt){
+    budget.pause(error.retryAt);
+    if(directory)budget.pause(await shareYahooCooldown(directory,budget.retryAt()));
+   }
    throw error;
   }
   let json:unknown;try{json=JSON.parse(response.text);}catch{throw new MarketDataError('INVALID_RESPONSE','Yahoo response was not JSON');}

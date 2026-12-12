@@ -48,6 +48,8 @@ export function getIndicatorLabel(indId: string, indicators: IndicatorConfig[]):
   switch (ind.type) {
     case 'SMA':
       return `SMA (${ind.params.period || 20})`;
+    case 'VOLUME_SMA':
+      return `${ind.params.period ?? 20}-bar average volume`;
     case 'EMA':
       return `EMA (${ind.params.period || 20})`;
     case 'RSI':

@@ -1,5 +1,7 @@
 import type { StrategyAST, SymbolMeta } from '../../shared/strategy/types';
 
+export type ReviewSource = 'screen' | 'draft' | 'workspace';
+
 /** A frozen, explicitly reviewed candidate. Preparing it never applies or runs anything. */
 export interface BacktestReview {
   id: string;
@@ -7,7 +9,8 @@ export interface BacktestReview {
   symbol: SymbolMeta;
   asOf?: string;
   sourceLabel: string;
-  sourceType: 'screen' | 'draft';
+  generated?: boolean;
+  sourceType: ReviewSource;
   assumptions: string[];
   originSnapshot: string;
   /** Canonical reviewed strategy content, frozen at review preparation. */

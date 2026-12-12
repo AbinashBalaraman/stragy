@@ -22,6 +22,7 @@ const ReviewRow: React.FC<{ label: string; children: React.ReactNode }> = ({ lab
 export const BacktestReviewCard: React.FC<Props> = ({ review, running, error, onApprove, onCancelReview, onCancelRun }) => {
   const assumptions = describeBacktestAssumptions(review.strategy, {
     asOf: review.asOf,
+    generated: review.generated,
     sourceLabel: review.sourceLabel,
   });
   return (
@@ -29,8 +30,9 @@ export const BacktestReviewCard: React.FC<Props> = ({ review, running, error, on
       <header>
         <p className="text-[11px] uppercase tracking-wide text-sky-200/70">Review before running</p>
         <h3 className="mt-1 text-lg font-semibold text-neutral-100">Backtest {review.symbol.ticker} with “{review.strategy.name}”</h3>
-        <p className="mt-1 text-xs text-neutral-400">{review.sourceLabel} · nothing has been run or applied.</p>
+        <p className="mt-1 text-xs text-neutral-400">{review.sourceLabel} · {running ? 'run in progress.' : error ? 'review kept for manual retry.' : 'nothing has been run or applied.'}</p>
       </header>
+      {error && <p role="alert" className="rounded-lg border border-red-400/30 bg-red-400/5 px-3 py-2 text-xs text-red-200">Backtest did not complete: {error}</p>}
 
       <div className="rounded-lg border border-white/8 bg-black/15 px-3 py-2 text-xs text-neutral-400">
         Data: {assumptions.dataWindow} The stock is {review.symbol.name} ({review.symbol.exchange}).
@@ -73,8 +75,6 @@ export const BacktestReviewCard: React.FC<Props> = ({ review, running, error, on
           {assumptions.limitations.map((line, index) => <li key={index}>{line}</li>)}
         </ul>
       </details>
-
-      {error && <p role="alert" className="rounded-lg border border-red-400/30 bg-red-400/5 px-3 py-2 text-xs text-red-200">Backtest did not complete: {error}</p>}
 
       <div className="flex flex-wrap items-center gap-2">
         <button

@@ -16,3 +16,35 @@ export async function waitForPublicRequest(milliseconds:number,signal:AbortSigna
  signal.throwIfAborted();if(milliseconds<=0)return;
  await new Promise<void>((resolve,reject)=>{const abort=()=>{clearTimeout(timer);reject(signal.reason??new Error('Request aborted'));};const timer=setTimeout(()=>{signal.removeEventListener('abort',abort);resolve();},milliseconds);signal.addEventListener('abort',abort,{once:true});});
 }
+
+// Each job starts a fresh worker. Share only Yahoo's deadline, never a
+// response body. Publishing an empty directory is atomic; concurrent workers
+// cannot overwrite a longer deadline with a shorter one.
+const cooldownPath = (directory: string) => path.join(directory, 'yahoo-retry-v1');
+
+export async function readYahooCooldown(directory: string, now = Date.now()): Promise<number> {
+  const root = cooldownPath(directory);
+  let latest = 0;
+  try {
+    // Stream the directory and compact expired or superseded markers. At
+    // steady state only the longest active deadline is retained.
+    const markers = await fs.opendir(root);
+    for await (const marker of markers) {
+      if (!marker.isDirectory() || !/^[1-9]\d{0,15}$/.test(marker.name)) continue;
+      const until = Number(marker.name);
+      if (!Number.isFinite(new Date(until).getTime())) continue;
+      const discard = until > now && until > latest ? latest : until;
+      if (until > now) latest = Math.max(latest, until);
+      if (discard) await fs.rmdir(path.join(root, String(discard))).catch(() => {});
+    }
+  } catch { /* Empty or unavailable cache: retain any in-memory deadline. */ }
+  return latest;
+}
+
+export async function shareYahooCooldown(directory: string, until: number): Promise<number> {
+  if (!Number.isSafeInteger(until) || until <= Date.now()) return 0;
+  try {
+    await fs.mkdir(path.join(cooldownPath(directory), String(until)), { recursive: true });
+    return await readYahooCooldown(directory);
+  } catch { return 0; } // Read-only cache: do not mask the provider error.
+}

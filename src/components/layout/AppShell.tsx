@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookMarked, ChartNoAxesCombined, ChevronDown, Menu, MessageSquare, Plus, Radio, Settings2, Sparkles, X } from 'lucide-react';
+import {
+  ArrowUpRight, BookMarked, ChartNoAxesCombined, Check, CloudOff, Database,
+  FlaskConical, Menu, MessagesSquare, PanelLeft, Plus, ScanLine, SlidersHorizontal, X,
+} from 'lucide-react';
 
 export type AppView = 'chat' | 'builder' | 'results' | 'scanner' | 'library';
 
@@ -12,141 +15,124 @@ interface Props {
   footer?: React.ReactNode;
 }
 
-const dataModeCopy = {
-  real: 'Observed public daily data · delayed, not live',
-  demo: 'Demo research · generated bars, not observed',
-  unknown: 'Research only · data source not confirmed',
+const destinations = [
+  { view: 'chat', name: 'Conversation', short: 'Chat', icon: MessagesSquare },
+  { view: 'scanner', name: 'Market scanner', short: 'Scan', icon: ScanLine },
+  { view: 'builder', name: 'Strategy builder', short: 'Build', icon: SlidersHorizontal },
+  { view: 'results', name: 'Backtest analytics', short: 'Results', icon: ChartNoAxesCombined },
+  { view: 'library', name: 'Saved strategies', short: 'Saved', icon: BookMarked },
+] as const;
+
+const sources = {
+  real: { icon: Database, label: 'Public data mode', short: 'Public', note: 'Prices are checked per request. No live quotes.' },
+  demo: { icon: FlaskConical, label: 'Generated demo data', short: 'Demo', note: 'Generated prices and an illustrative stock list. Not market observations.' },
+  unknown: { icon: CloudOff, label: 'Data not confirmed', short: 'Unverified', note: 'Check the instrument list before running research.' },
 };
 
-const viewLabel: Record<AppView, string> = {
-  chat: 'Chat',
-  builder: 'Builder',
-  results: 'Analytics',
-  scanner: 'Scanner',
-  library: 'Saved strategies',
-};
+function Wordmark() {
+  return <span className="desk-brand">
+    <svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+      <path fill="currentColor" d="M3 12.1 16.5 4h15L18 12.1zM3 24 16.5 16h15L18 24z" />
+      <path fill="currentColor" d="M3 12.1h15L31.5 20h-15zM3 24h15l13.5 8h-15z" opacity=".52" />
+    </svg>
+    Stragy
+  </span>;
+}
 
-const NavItems: React.FC<{
-  activeView: AppView;
-  onNavigate: (view: AppView) => void;
-  onNewChat: () => void;
-  advancedOpen: boolean;
-  onAdvancedOpenChange: (open: boolean) => void;
-  idPrefix: string;
-}> = ({ activeView, onNavigate, onNewChat, advancedOpen, onAdvancedOpenChange, idPrefix }) => {
-  const advanced = [
-    { view: 'builder' as const, label: 'Strategy builder', icon: Sparkles },
-    { view: 'scanner' as const, label: 'Market scanner', icon: Radio },
-    { view: 'results' as const, label: 'Backtest analytics', icon: ChartNoAxesCombined },
-  ];
-  return (
-    <nav aria-label="Primary" className="flex flex-col gap-1">
-      <button
-        type="button"
-        onClick={onNewChat}
-        className="flex items-center gap-2.5 rounded-xl bg-white/[0.06] px-3 py-2.5 text-left text-sm font-medium text-neutral-100 hover:bg-white/[0.1]"
-      >
-        <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
-        New chat
-      </button>
-      <button
-        type="button"
-        onClick={() => onNavigate('chat')}
-        aria-current={activeView === 'chat' ? 'page' : undefined}
-        className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm ${activeView === 'chat' ? 'bg-white/[0.08] text-neutral-100' : 'text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-200'}`}
-      >
-        <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
-        Conversation
-      </button>
-      <button
-        type="button"
-        onClick={() => onNavigate('library')}
-        aria-current={activeView === 'library' ? 'page' : undefined}
-        className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm ${activeView === 'library' ? 'bg-white/[0.08] text-neutral-100' : 'text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-200'}`}
-      >
-        <BookMarked className="h-4 w-4 shrink-0" aria-hidden="true" />
-        Saved strategies
-      </button>
+type NavigationProps = Pick<Props, 'activeView' | 'onNavigate' | 'onNewChat'>;
 
-      <button
-        type="button"
-        id={idPrefix + '-advanced-tools'}
-        aria-expanded={advancedOpen}
-        aria-controls={idPrefix + '-advanced-tools-panel'}
-        onClick={() => onAdvancedOpenChange(!advancedOpen)}
-        className="mt-3 flex items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-neutral-500 hover:text-neutral-300"
-      >
-        <Settings2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        Advanced tools
-        <ChevronDown className={'ml-auto h-3.5 w-3.5 transition-transform ' + (advancedOpen ? 'rotate-180' : '')} aria-hidden="true" />
+function Navigation({ activeView, onNavigate, onNewChat }: NavigationProps) {
+  return <nav aria-label="Primary" className="desk-navigation">
+    <button type="button" className="desk-new" onClick={onNewChat}>
+      <Plus size={18} aria-hidden="true" /> New chat
+    </button>
+    <span className="desk-overline">Workspace</span>
+    {destinations.map(({ view, name, icon: Icon }) =>
+      <button key={view} type="button" onClick={() => onNavigate(view)}
+        aria-current={activeView === view ? 'page' : undefined} className="desk-link">
+        <Icon size={18} aria-hidden="true" /> {name}
       </button>
-      {advancedOpen && (
-        <div id={idPrefix + '-advanced-tools-panel'} role="group" aria-label="Advanced tools" className="space-y-0.5 pl-2">
-          {advanced.map(item => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.view}
-                type="button"
-                onClick={() => onNavigate(item.view)}
-                aria-current={activeView === item.view ? 'page' : undefined}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm ${activeView === item.view ? 'bg-white/[0.08] text-neutral-100' : 'text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-200'}`}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </nav>
-  );
-};
+    )}
+  </nav>;
+}
 
-/**
- * A quiet, responsive shell. Chat is the product; builder/scanner/analytics live
- * behind an explicit Advanced tools disclosure and remain fully reachable.
- */
-export const AppShell: React.FC<Props> = ({ activeView, onNavigate, onNewChat, dataMode, children, footer }) => {
+function Source({ mode }: { mode: Props['dataMode'] }) {
+  const { icon: Icon, label, short } = sources[mode];
+  return <span className="desk-source" data-mode={mode} aria-label={label}>
+    <Icon size={14} aria-hidden="true" />
+    <span className="desk-wide">{label}</span>
+    <span className="desk-small">{short}</span>
+  </span>;
+}
+
+export function AppShell({ activeView, onNavigate, onNewChat, dataMode, children, footer }: Props) {
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [drawerAdvancedOpen, setDrawerAdvancedOpen] = useState(false);
-  const drawerRef = useRef<HTMLDivElement | null>(null);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-
+  const [collapsed, setCollapsed] = useState(false);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const pendingFocus = useRef(false);
+  const active = destinations.find(item => item.view === activeView)!;
   const closeDrawer = () => setDrawerOpen(false);
   const navigate = (view: AppView) => {
     onNavigate(view);
-    setDrawerOpen(false);
+    closeDrawer();
   };
   const newChat = () => {
     onNewChat();
-    setDrawerOpen(false);
+    closeDrawer();
+  };
+  const focusPrompt = () => {
+    mainRef.current?.querySelector<HTMLTextAreaElement>('#copilot-prompt')?.focus();
+  };
+  const ask = () => {
+    if (activeView === 'chat') focusPrompt();
+    else {
+      pendingFocus.current = true;
+      navigate('chat');
+    }
   };
 
   useEffect(() => {
+    if (activeView === 'chat' && pendingFocus.current) {
+      pendingFocus.current = false;
+      focusPrompt();
+    }
+  }, [activeView]);
+
+  useEffect(() => {
+    if (drawerOpen || activeView !== 'chat') return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.isComposing || event.defaultPrevented ||
+        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], [role="dialog"]')) return;
+      if (!mainRef.current?.querySelector('#copilot-prompt')) return;
+      event.preventDefault();
+      focusPrompt();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [activeView, drawerOpen]);
+
+  useEffect(() => {
     if (!drawerOpen) return;
-    const previous = document.activeElement as HTMLElement | null;
-    const restoreTo = previous && previous !== document.body && document.contains(previous) ? previous : triggerRef.current;
     const originalOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const panel = drawerRef.current;
-    const focusable = () => panel
-      ? Array.from(panel.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
-      : [];
-    focusable()[0]?.focus();
-
-    const onKeyDown = (event: KeyboardEvent) => {
+    const trigger = triggerRef.current;
+    const items = () => Array.from(panel?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    ) ?? []);
+    items()[0]?.focus();
+    const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         setDrawerOpen(false);
-        return;
       }
       if (event.key !== 'Tab') return;
-      const items = focusable();
-      if (!items.length) return;
-      const first = items[0];
-      const last = items[items.length - 1];
+      const focusable = items();
+      const first = focusable[0], last = focusable.at(-1);
+      if (!first || !last) return;
       if (event.shiftKey && document.activeElement === first) {
         event.preventDefault();
         last.focus();
@@ -155,103 +141,84 @@ export const AppShell: React.FC<Props> = ({ activeView, onNavigate, onNewChat, d
         first.focus();
       }
     };
-    document.addEventListener('keydown', onKeyDown);
+    const wide = window.matchMedia?.('(min-width: 1024px)');
+    const resize = () => { if (wide?.matches) setDrawerOpen(false); };
+    wide?.addEventListener?.('change', resize);
+    document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('keydown', onKeyDown);
+      wide?.removeEventListener?.('change', resize);
+      document.removeEventListener('keydown', onKey);
       document.body.style.overflow = originalOverflow;
-      restoreTo?.focus();
+      trigger?.focus();
     };
   }, [drawerOpen]);
 
-  const modeTone = dataMode === 'real'
-    ? 'text-emerald-300/80'
-    : dataMode === 'demo'
-      ? 'text-amber-300/80'
-      : 'text-neutral-500';
-
-  return (
-    <div className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-[#101012] text-neutral-200">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-white/8 px-3 lg:hidden">
-        <button
-          ref={triggerRef}
-          type="button"
-          aria-label="Open navigation"
-          aria-expanded={drawerOpen}
-          aria-controls="mobile-navigation"
-          onClick={() => setDrawerOpen(true)}
-          className="rounded-lg p-2 text-neutral-300 hover:bg-white/5"
-        >
-          <Menu className="h-5 w-5" aria-hidden="true" />
-        </button>
-        <button type="button" onClick={() => navigate('chat')} className="text-sm font-semibold tracking-tight text-neutral-100">
-          Stragy
-        </button>
-        <span className="ml-auto text-[11px] text-neutral-500">{viewLabel[activeView]}</span>
-        <button type="button" onClick={newChat} className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-neutral-300 hover:bg-white/5">
-          New chat
-        </button>
-      </header>
-
-      <div className="flex min-h-0 flex-1">
-        <aside aria-label="Workspace navigation" className="hidden w-60 shrink-0 flex-col border-r border-white/8 bg-[#131315] px-3 py-4 lg:flex">
-          <button type="button" onClick={() => navigate('chat')} className="mb-6 flex items-center gap-2 px-2 text-left">
-            <span aria-hidden="true" className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-[13px] font-semibold text-neutral-100">S</span>
-            <span>
-              <span className="block text-sm font-semibold tracking-tight text-neutral-100">Stragy</span>
-              <span className="block text-[10px] uppercase tracking-[0.18em] text-neutral-500">Research chat</span>
-            </span>
-          </button>
-          <NavItems
-            activeView={activeView}
-            onNavigate={navigate}
-            onNewChat={newChat}
-            advancedOpen={advancedOpen}
-            onAdvancedOpenChange={setAdvancedOpen}
-            idPrefix="desktop"
-          />
-          <div className="mt-auto space-y-3 px-2 pt-6">
-            <p className={`text-[11px] leading-4 ${modeTone}`}>{dataModeCopy[dataMode]}</p>
-            {footer && <div className="text-[11px] leading-4 text-neutral-500">{footer}</div>}
-          </div>
-        </aside>
-
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {children}
-        </main>
-      </div>
-
-      {drawerOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          <button type="button" aria-label="Close navigation overlay" onClick={closeDrawer} className="absolute inset-0 h-full w-full cursor-default bg-black/60" tabIndex={-1} />
-          <div
-            ref={drawerRef}
-            id="mobile-navigation"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Navigation menu"
-            className="absolute inset-y-0 left-0 flex w-[min(19rem,88vw)] flex-col border-r border-white/10 bg-[#151517] px-4 py-4 shadow-2xl"
-          >
-            <div className="mb-6 flex items-center justify-between">
-              <span className="text-sm font-semibold tracking-tight text-neutral-100">Stragy</span>
-              <button type="button" aria-label="Close navigation" onClick={closeDrawer} className="rounded-lg p-2 text-neutral-400 hover:bg-white/5 hover:text-neutral-100">
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-            <NavItems
-              activeView={activeView}
-              onNavigate={navigate}
-              onNewChat={newChat}
-              advancedOpen={drawerAdvancedOpen}
-              onAdvancedOpenChange={setDrawerAdvancedOpen}
-              idPrefix="mobile"
-            />
-            <div className="mt-auto space-y-2 pt-6 text-[11px] text-neutral-500">
-              <p className={modeTone}>{dataModeCopy[dataMode]}</p>
-              {footer}
-            </div>
-          </div>
-        </div>
-      )}
+  const nav = <Navigation activeView={activeView} onNavigate={navigate} onNewChat={newChat} />;
+  const status = <div className="desk-status">
+    <div className="desk-status-row">
+      <Source mode={dataMode} />
+      <p>{sources[dataMode].note}</p>
     </div>
-  );
-};
+    {footer && <div className="desk-save">{footer}</div>}
+    <div className="desk-assurance"><Check size={14} aria-hidden="true" /> Research only · no orders</div>
+  </div>;
+
+  return <div className="stragy-shell" data-view={activeView} data-collapsed={collapsed}>
+    <div className="desk-frame" inert={drawerOpen}>
+      <a href="#workspace-content" className="desk-skip">Skip to workspace</a>
+      {!collapsed && <aside className="desk-rail" aria-label="Workspace navigation">
+        <button className="desk-home" type="button" aria-label="Stragy" onClick={() => navigate('chat')}><Wordmark /></button>
+        {nav}
+        {status}
+      </aside>}
+      <div className="desk-stage">
+        <header className="desk-topbar">
+          <button className="desk-icon desk-small" ref={triggerRef} type="button" aria-label="Open navigation"
+            aria-expanded={drawerOpen} aria-controls="mobile-navigation" onClick={() => setDrawerOpen(true)}>
+            <Menu size={20} aria-hidden="true" />
+          </button>
+          <button type="button" className="desk-icon desk-wide" aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'}
+            aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+            <PanelLeft size={17} aria-hidden="true" />
+          </button>
+          <div className="desk-location">
+            <span className="desk-wide">Workspace</span>
+            <span className="desk-slash desk-wide" aria-hidden="true">/</span>
+            <span className="desk-wide">{active.name}</span>
+            <span className="desk-small">{activeView === 'chat' ? <Wordmark /> : active.short}</span>
+          </div>
+          <div className="desk-top-actions">
+            <Source mode={dataMode} />
+            <button type="button" className="desk-small desk-icon" aria-label="New chat" onClick={newChat}>
+              <Plus size={19} aria-hidden="true" />
+            </button>
+            <button type="button" className="desk-wide desk-ask" onClick={ask}
+              aria-keyshortcuts={activeView === 'chat' ? '/' : undefined}>
+              {activeView === 'chat' ? <>Focus prompt <kbd aria-hidden="true">/</kbd></> : <>Ask in chat <ArrowUpRight size={15} aria-hidden="true" /></>}
+            </button>
+          </div>
+        </header>
+        <main id="workspace-content" tabIndex={-1} ref={mainRef} className="desk-content">{children}</main>
+        <nav aria-label="Quick navigation" className="desk-mobile-tabs">
+          {destinations.map(({ view, short, icon: Icon }) =>
+            <button key={view} type="button" onClick={() => navigate(view)} aria-current={activeView === view ? 'page' : undefined}>
+              <Icon size={18} aria-hidden="true" /> {short}
+            </button>
+          )}
+        </nav>
+      </div>
+    </div>
+    {drawerOpen && <div className="desk-drawer">
+      <button type="button" aria-label="Close navigation overlay" className="desk-overlay" onClick={closeDrawer} tabIndex={-1} />
+      <div ref={drawerRef} id="mobile-navigation" role="dialog" aria-modal="true" aria-label="Navigation menu" className="desk-drawer-panel">
+        <div className="desk-drawer-header"><Wordmark />
+          <button type="button" aria-label="Close navigation" className="desk-icon" onClick={closeDrawer}>
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+        {nav}
+        {status}
+      </div>
+    </div>}
+  </div>;
+}

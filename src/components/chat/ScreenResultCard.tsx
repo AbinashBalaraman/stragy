@@ -53,7 +53,7 @@ export const ScreenResultCard: React.FC<Props> = ({ plan, demoMode, result, pend
 
       {pending && (
         <div className="flex flex-wrap items-center justify-between gap-3" role="status">
-          <p className="text-sm text-neutral-300">{demo ? 'Scanning generated demo bars.' : 'Scanning actual current daily data from a delayed provider.'} Results pending, not zero matches.</p>
+          <p className="text-sm text-neutral-300">{demo ? 'Scanning generated demo bars.' : 'Requesting daily price history from the public provider.'} Results pending, not zero matches.</p>
           {onCancelScan && <button type="button" onClick={onCancelScan} className="text-xs underline text-neutral-400">Cancel scan</button>}
         </div>
       )}

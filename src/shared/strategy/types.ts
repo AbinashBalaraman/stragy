@@ -371,6 +371,7 @@ export interface ScanMatchResult {
 }
 
 export interface UniverseScanResponse {
+  retryAt?: number;
   universe: string;
   scanned: number;
   matched: number;

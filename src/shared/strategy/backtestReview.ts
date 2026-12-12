@@ -7,6 +7,7 @@ export interface BacktestAssumptionOptions {
   initialCapital?: number;
   /** Latest actual observation date the review is anchored to. */
   asOf?: string;
+  generated?: boolean;
   /** Where the strategy under review came from, e.g. a screen or a reviewed draft. */
   sourceLabel: string;
 }
@@ -41,11 +42,13 @@ function stopDistance(type: 'percent' | 'points' | 'atr', value: number, atrPeri
  */
 export function describeBacktestAssumptions(strategy: StrategyAST, options: BacktestAssumptionOptions): BacktestAssumptionReview {
   const defaults: string[] = [];
+  const observations = options.generated ? 'Generated demo bars' : 'Observations';
   const risk = strategy.risk;
   const capital = options.initialCapital;
   if (capital === undefined) defaults.push('Starting capital defaults to ₹1,00,000 (the research engine default).');
   defaults.push(options.asOf
-    ? 'The data cutoff is the observed date shown above; no later bars are used.'
+    ? 'The data cutoff is the date shown above; no later bars are used.'
+    : options.generated ? 'The cutoff is the last generated demo session.'
     : 'The data cutoff is the latest completed daily session available to the provider.');
 
   const riskSummary: string[] = [
@@ -113,7 +116,8 @@ export function describeBacktestAssumptions(strategy: StrategyAST, options: Back
     : money(capital) + ' starting capital (explicitly supplied for this run).';
 
   const dataWindow = options.asOf
-    ? 'Observations through ' + options.asOf + '.'
+    ? observations + ' through ' + options.asOf + '.'
+    : options.generated ? 'Generated demo bars only, not observed prices.'
     : 'Observations through the latest completed daily session available.';
 
   return {
@@ -193,4 +197,3 @@ export function canonicalStrategySignature(strategy: StrategyAST): string | null
     ? canonicalStrategyJSON(validated.canonicalData)
     : null;
 }
-

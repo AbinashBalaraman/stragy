@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Send, RotateCcw, X, Plus } from 'lucide-react';
-import { z } from 'zod';
+import {
+  ARCHIVE_KEY, HISTORY_KEY, contextQuestion, describeScreen, describeStrategy, explainTrades, readConversation, writeConversation,
+  type ChatMessage, type Conversation, type ScreenMemory,
+} from '../../client/researchMemory';
+import { ResearchWelcome, ResearchContext } from './ResearchDesk';
 import type { BacktestResponse, StrategyAST, SymbolMeta } from '../../shared/strategy/types';
 import { snapshotStrategy } from '../../client/workspace';
 import { canonicalStrategySignature, exitRuleCompatibility } from '../../shared/strategy/backtestReview';
@@ -11,7 +15,7 @@ import type { ResearchScreenPlan } from '../../shared/contracts/research-chat';
 import { ScreenResultCard } from './ScreenResultCard';
 import { BacktestResultCard } from './BacktestResultCard';
 import { BacktestReviewCard } from './BacktestReviewCard';
-import type { BacktestReview } from './types';
+import type { BacktestReview, ReviewSource } from './types';
 import { summarizeRunData } from './runSummary';
 import {
   classifyReviewReply,
@@ -20,15 +24,7 @@ import {
   type ReviewReply,
 } from './researchFollowUp';
 
-export interface ChatMessage {
-  id: string;
-  sender: 'user' | 'assistant';
-  text: string;
-  timestamp: number;
-  /** Honest source of the reply. Never labels a local parser as AI. */
-  methodLabel?: string;
-  warnings?: string[];
-}
+export type { ChatMessage } from '../../client/researchMemory';
 
 export type CopilotVariant = 'full' | 'dock';
 
@@ -46,33 +42,7 @@ interface Props {
   onSaveStrategy?: (strategy: StrategyAST) => Promise<{ name: string } | void>;
 }
 
-const MessageSchema = z.object({
-  id: z.string(),
-  sender: z.enum(['user', 'assistant']),
-  text: z.string().max(6000),
-  timestamp: z.number().finite(),
-  methodLabel: z.string().max(300).optional(),
-  warnings: z.array(z.string().max(2000)).max(20).optional(),
-});
-const MessageListSchema = z.array(MessageSchema).max(40);
-const HISTORY_KEY = 'stragy_copilot_review_history_v2';
-const ARCHIVE_KEY = 'stragy_copilot_previous_conversation_v1';
-
-function loadMessages(key: string): ChatMessage[] {
-  try { return MessageListSchema.parse(JSON.parse(localStorage.getItem(key) ?? '[]')); } catch { return []; }
-}
-
-function saveMessages(key: string, messages: ChatMessage[]): boolean {
-  try { localStorage.setItem(key, JSON.stringify(messages.slice(-40))); return true; } catch { return false; }
-}
-
 type Proposal = StrategyProposal & { sourceSnapshot: string; validatedCandidate: StrategyAST };
-
-const STARTERS = [
-  { label: 'Find Nifty 50 RSI oversold stocks after being overbought recently', text: 'Find Nifty 50 RSI oversold stocks after recently overbought' },
-  { label: 'Set my stop loss to 3%', text: 'Set my stop loss to 3%' },
-  { label: 'Use a 2% trailing stop', text: 'Set my trailing stop to 2%' },
-];
 
 const methodLabel = (method: string, provider: { name: string; model: string | null; aiGenerated: boolean }): string => {
   if (provider.aiGenerated) return 'AI-generated via ' + provider.name + (provider.model ? ' / ' + provider.model : '') + ' · verify factual claims with data';
@@ -113,8 +83,18 @@ export const AiCopilotDock: React.FC<Props> = ({
   onCancelResearch,
   onSaveStrategy,
 }) => {
-  const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages(HISTORY_KEY));
-  const [archivedMessages, setArchivedMessages] = useState<ChatMessage[]>(() => loadMessages(ARCHIVE_KEY));
+  const [initial] = useState(() => readConversation(HISTORY_KEY));
+  const [messages, setMessages] = useState<ChatMessage[]>(initial.messages);
+  const [archived, setArchived] = useState<Conversation>(() => readConversation(ARCHIVE_KEY));
+  const [memory, setMemory] = useState<ScreenMemory | null>(initial.context);
+  const [restored, setRestored] = useState(Boolean(initial.context));
+  const [expanded, setExpanded] = useState(false);
+  const [shareContext, setShareContext] = useState(false);
+  const [shareTurns, setShareTurns] = useState(false);
+  // This optional, in-memory window never includes restored text, local
+  // approvals, job responses or account records. It resets with the chat.
+  const turns = useRef<{ role: 'user' | 'assistant'; text: string }[]>([]);
+  const [archiveFailed, setArchiveFailed] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [screenPlan, setScreenPlan] = useState<ResearchScreenPlan | null>(null);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
@@ -133,8 +113,8 @@ export const AiCopilotDock: React.FC<Props> = ({
   const [reviewStatus, setReviewStatus] = useState<'idle' | 'running' | 'complete' | 'cancelled'>('idle');
   const [reviewError, setReviewError] = useState('');
   const [validatedResult, setValidatedResult] = useState<BacktestResponse | null>(null);
-  const [awaitingSymbolFor, setAwaitingSymbolFor] = useState<'screen' | 'draft' | null>(null);
-  const [lastContext, setLastContext] = useState<'screen' | 'draft' | null>(null);
+  const [awaitingSymbolFor, setAwaitingSymbolFor] = useState<ReviewSource | null>(null);
+  const [lastContext, setLastContext] = useState<ReviewSource | null>(null);
   const pendingApply = useRef<{ id: string; snapshot: string } | null>(null);
   const clipboardGeneration = useRef(0);
   const revision = useRef(0);
@@ -144,9 +124,16 @@ export const AiCopilotDock: React.FC<Props> = ({
   const seenNewChat = useRef(newConversationSignal ?? 0);
   const reviewRef = useRef<BacktestReview | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const lastReply = useRef<HTMLElement | null>(null);
+  const reviewStart = useRef<HTMLDivElement | null>(null);
   const snapshot = JSON.stringify(strategy);
   const full = variant === 'full';
   const demo = dataMode === 'demo';
+  const activeMemory = memory && (memory.mode === dataMode || (!restored && dataMode === 'unknown')) ? memory : null;
+  const focusedSymbol = activeMemory?.focus && symbols.find(item =>
+    item.id === activeMemory.focus!.id && item.ticker === activeMemory.focus!.ticker);
+  const screenDefinition = screenPlan ?? activeMemory;
+  const savedScreenOnly = lastContext === 'workspace' && !!activeMemory;
   const busy = loading || scanPending || reviewStatus === 'running';
 
   useEffect(() => {
@@ -196,9 +183,9 @@ export const AiCopilotDock: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    const saved = saveMessages(HISTORY_KEY, messages);
-    setHistoryStatus(saved ? 'History stays in this browser.' : 'History was not saved: browser storage is unavailable.');
-  }, [messages]);
+    const saved = writeConversation(HISTORY_KEY, { messages, context: memory });
+    setHistoryStatus(saved ? 'Saved in this browser.' : 'History was not saved: browser storage is unavailable or full.');
+  }, [messages, memory]);
 
   useEffect(() => {
     if ((newConversationSignal ?? 0) !== seenNewChat.current) {
@@ -209,6 +196,14 @@ export const AiCopilotDock: React.FC<Props> = ({
   }, [newConversationSignal]);
 
   useEffect(() => {
+    if (messages.at(-1)?.methodLabel === 'From this workspace · no AI call') {
+      lastReply.current?.scrollIntoView?.({ block: 'center' });
+      return;
+    }
+    if (review && reviewStart.current) {
+      reviewStart.current.scrollIntoView?.({ block: 'start' });
+      return;
+    }
     endRef.current?.scrollIntoView?.({ block: 'end' });
   }, [messages, review, screenPlan, scanResult, proposal, validatedResult, scanError, error]);
 
@@ -216,27 +211,31 @@ export const AiCopilotDock: React.FC<Props> = ({
     setMessages(old => [...old, {
       id: Date.now() + '-' + old.length,
       sender,
-      text,
+      text: text.slice(0, 6000),
       timestamp: Date.now(),
       ...extras,
     }].slice(-40));
   };
 
-  const rememberCurrentConversation = (current: ChatMessage[]) => {
-    if (!current.length) return;
-    const archived = current.slice(-40);
-    setArchivedMessages(archived);
-    saveMessages(ARCHIVE_KEY, archived);
+  const archive = (value: Conversation) => {
+    setArchived(value);
+    setArchiveFailed(!writeConversation(ARCHIVE_KEY, value));
   };
 
-  const clearConversation = () => {
+  const resetConversation = (next: Conversation = { messages: [], context: null }) => {
     generation.current++;
     runGeneration.current++;
     clipboardGeneration.current++;
     abort.current?.abort();
     onCancelResearch?.();
-    rememberCurrentConversation(messages);
-    setMessages([]);
+    setMessages(next.messages);
+    setMemory(next.context);
+    setRestored(Boolean(next.context));
+    setExpanded(false);
+    setShareContext(false);
+    setShareTurns(false);
+    turns.current = [];
+    reviewRef.current = null;
     setPrompt('');
     setLoading(false);
     setScanPending(false);
@@ -258,17 +257,16 @@ export const AiCopilotDock: React.FC<Props> = ({
     pendingApply.current = null;
   };
 
+  const clearConversation = () => {
+    if (messages.length) archive({ messages, context: memory });
+    resetConversation();
+  };
+
+  const forgetContext = () => resetConversation({ messages, context: null });
+
   const restorePreviousConversation = () => {
-    const current = messages;
-    const previous = archivedMessages;
-    setMessages(previous);
-    if (current.length) {
-      setArchivedMessages(current);
-      saveMessages(ARCHIVE_KEY, current);
-    } else {
-      setArchivedMessages([]);
-      try { localStorage.removeItem(ARCHIVE_KEY); } catch { /* Storage may be unavailable. */ }
-    }
+    archive({ messages, context: memory });
+    resetConversation(archived);
   };
 
   const cancelPendingRequest = () => {
@@ -279,29 +277,37 @@ export const AiCopilotDock: React.FC<Props> = ({
     setScanError('Cancelled. No results were confirmed.');
   };
 
-  function selectBaseContext(sourceType: 'screen' | 'draft'): { strategy: StrategyAST; asOf?: string; sourceLabel: string; assumptions: string[] } | null {
-    if (sourceType === 'screen' && screenPlan) {
+  function selectBaseContext(sourceType: ReviewSource): { strategy: StrategyAST; asOf?: string; sourceLabel: string; assumptions: string[] } | null {
+    if (sourceType === 'workspace') {
       return {
-        strategy: screenPlan.strategy,
-        asOf: scanResult?.observationDates?.latest ?? scanResult?.asOf ?? screenPlan.asOf,
-        sourceLabel: (demo ? 'Generated demo bars · ' : '') + 'Read-only screen “' + screenPlan.strategy.name + '” plus your current workspace exits, sizing, execution and costs',
-        assumptions: screenPlan.assumptions,
+        strategy,
+        sourceLabel: (demo ? 'Generated demo bars · ' : '') + 'Workspace strategy “' + strategy.name + '”',
+        assumptions: ['The current builder rules, exits, risk, execution and costs are frozen for this review. Testing another stock does not edit the builder.'],
+      };
+    }
+    if (sourceType === 'screen' && screenDefinition) {
+      return {
+        strategy: screenDefinition.strategy,
+        asOf: activeMemory?.asOf ?? scanResult?.observationDates?.latest ?? scanResult?.asOf ?? screenDefinition.asOf,
+        sourceLabel: (demo ? 'Generated demo bars · ' : '') + 'Read-only screen “' + screenDefinition.strategy.name + '” plus your current workspace exits, sizing, execution and costs',
+        assumptions: screenDefinition.assumptions,
       };
     }
     if (sourceType === 'draft' && proposal) {
       return {
         strategy: proposal.validatedCandidate,
-        sourceLabel: 'Reviewed draft “' + proposal.validatedCandidate.name + '”',
+        sourceLabel: (demo ? 'Generated demo bars · ' : '') + 'Reviewed draft “' + proposal.validatedCandidate.name + '”',
         assumptions: [...proposal.changes, ...proposal.warnings],
       };
     }
     return null;
   }
 
-  const currentBaseType = (): 'screen' | 'draft' | null => {
-    if (lastContext === 'screen' && screenPlan) return 'screen';
+  const currentBaseType = (): ReviewSource | null => {
+    if (lastContext === 'workspace') return 'workspace';
+    if (lastContext === 'screen' && screenDefinition) return 'screen';
     if (lastContext === 'draft' && proposal) return 'draft';
-    if (screenPlan) return 'screen';
+    if (screenDefinition) return 'screen';
     if (proposal) return 'draft';
     return null;
   };
@@ -317,7 +323,7 @@ export const AiCopilotDock: React.FC<Props> = ({
     append('assistant', 'The previous backtest review was set aside because you started a new research request. Nothing was run.');
   };
 
-  const prepareReview = (sourceType: 'screen' | 'draft', symbol: SymbolMeta, asOfOverride?: string) => {
+  const prepareReview = (sourceType: ReviewSource, symbol: SymbolMeta, asOfOverride?: string) => {
     supersedeReview();
     const base = selectBaseContext(sourceType);
     if (!base) {
@@ -348,11 +354,17 @@ export const AiCopilotDock: React.FC<Props> = ({
         symbol,
         asOf: asOfOverride ?? (sourceType === 'screen' ? scanResult?.matches.find(match => match.symbolId === symbol.id)?.lastDate : undefined) ?? base.asOf,
         sourceLabel: base.sourceLabel,
+        generated: demo,
         sourceType,
         assumptions: base.assumptions,
         originSnapshot: JSON.stringify(strategy),
         strategySignature,
       };
+      if (sourceType === 'screen' && activeMemory) {
+        setMemory({ ...activeMemory, asOf: next.asOf ?? activeMemory.asOf, focus: { id: symbol.id, ticker: symbol.ticker } });
+      }
+      setValidatedResult(null);
+      setLastContext(sourceType);
       setReview(next);
       setReviewStatus('idle');
       setReviewError('');
@@ -366,20 +378,30 @@ export const AiCopilotDock: React.FC<Props> = ({
     }
   };
 
-  const askForSymbol = (sourceType: 'screen' | 'draft', detail: string) => {
+  const askForSymbol = (sourceType: ReviewSource, detail: string) => {
     setAwaitingSymbolFor(sourceType);
     append('assistant', detail);
   };
 
-  const handleBacktestFollowUp = (text: string, stockQuery: string | null) => {
+  const handleBacktestFollowUp = (text: string, stockQuery: string | null, sourceType = currentBaseType()) => {
     supersedeReview();
-    const sourceType = currentBaseType();
+    setAwaitingSymbolFor(null);
     if (!sourceType) {
-      append('assistant', 'I do not have a validated screen or draft to test yet. Describe a screen first (for example, “Find Nifty 50 RSI oversold stocks after recently overbought”), then say “backtest this on RELIANCE”.');
+      append('assistant', 'I do not have a validated screen or draft to test yet. Ask “Backtest my strategy” to review the builder, or describe a screen first (for example, “Find Nifty 50 RSI oversold stocks after recently overbought”), then say “backtest this on RELIANCE”.');
       return;
     }
     if (!symbols.length) {
-      append('assistant', 'The NSE symbol list is unavailable, so I cannot safely identify that stock. Reload after the symbol service is available.');
+      append('assistant', 'The NSE symbol list is unavailable, so I cannot safely identify that stock. Choose Retry instruments, then ask again. Nothing was run.');
+      return;
+    }
+    if (sourceType === 'workspace' && stockQuery === null) {
+      const selected = symbols.find(symbol => symbol.id === strategy.universe.symbolId);
+      if (selected) prepareReview('workspace', selected);
+      else askForSymbol('workspace', 'The builder stock is not in this list. Which available stock should I test? Nothing was run.');
+      return;
+    }
+    if (sourceType === 'workspace' && !stockQuery) {
+      askForSymbol('workspace', 'Which stock should I test the builder on? Nothing was run.');
       return;
     }
     const resolution = resolveStock(stockQuery, text, symbols);
@@ -451,7 +473,7 @@ export const AiCopilotDock: React.FC<Props> = ({
       if (runGeneration.current !== owned) return;
       setReviewStatus('idle');
       setReviewError((caught as Error).message);
-      append('assistant', 'The backtest did not complete: ' + (caught as Error).message + ' No results were invented.');
+      append('assistant', 'The backtest did not complete. Your review is still open. Nothing will retry automatically.');
     }
   };
 
@@ -475,12 +497,12 @@ export const AiCopilotDock: React.FC<Props> = ({
     if (reply === 'assumptions') {
       append('assistant', review
         ? 'The assumptions are selected, but nothing was run. Choose “Use these assumptions and run” or reply with that exact instruction to start the backtest.'
-        : 'There is no current backtest review. Describe a screen and ask to backtest it on a stock first. Nothing was run.');
+        : 'There is no current backtest review. Ask “Backtest my strategy” or choose a screen to review first. Nothing was run.');
       return true;
     }
     if (!review) {
       if (reply === 'approve') {
-        append('assistant', 'There is no current backtest review to approve. Describe a screen and ask to backtest it on a stock first. Nothing was run.');
+        append('assistant', 'There is no current backtest review to approve. Ask “Backtest my strategy” or choose a screen to review first. Nothing was run.');
         return true;
       }
       return false;
@@ -511,15 +533,56 @@ export const AiCopilotDock: React.FC<Props> = ({
     setClipboardStatus('');
     clipboardGeneration.current++;
 
+    const question = contextQuestion(text);
+    if (question) {
+      const local = { methodLabel: 'From this workspace · no AI call' };
+      if (question.kind === 'summary') {
+        if (review) {
+          const source = review.sourceType === 'screen' ? 'Screen review with workspace risk settings' : review.sourceType === 'workspace' ? 'Workspace review' : 'Draft review';
+          append('assistant', describeStrategy(review.strategy, source, review.symbol.ticker, review.asOf), local);
+        } else if (validatedResult) {
+          const data = summarizeRunData(validatedResult);
+          const through = validatedResult.bars.at(-1)?.date ?? data.observedThrough;
+          append('assistant', describeStrategy(validatedResult.strategy, 'Completed backtest', validatedResult.symbol.ticker, through)
+            + '\n' + data.modeLabel + '. The builder was not changed by this run.', local);
+        } else if (activeMemory && lastContext !== 'workspace') {
+          append('assistant', describeScreen(activeMemory), local);
+        } else if (screenPlan && lastContext !== 'workspace') {
+          append('assistant', 'This screen has no confirmed observations yet. Check its coverage and source before testing a stock.', local);
+        } else {
+          const draft = lastContext === 'workspace' ? null : proposal;
+          const candidate = draft?.validatedCandidate ?? strategy;
+          const ticker = symbols.find(item => item.id === candidate.universe.symbolId)?.ticker;
+          const source = draft ? 'Draft proposal, not applied' : 'Workspace strategy';
+          try {
+            const summary = describeStrategy(snapshotStrategy(candidate), source, ticker);
+            if (!draft) setLastContext('workspace');
+            append('assistant', summary + (draft ? '' : '\nSay “backtest my strategy” to review it before running.'), local);
+          } catch {
+            append('assistant', 'The workspace has incomplete settings. Check the strategy builder before preparing a review.', local);
+          }
+        }
+      } else if (question.kind === 'trades') {
+        append('assistant', explainTrades(validatedResult), local);
+      } else if (activeMemory || proposal || lastContext === 'workspace') {
+        handleBacktestFollowUp(text, question.query);
+      } else {
+        append('assistant', 'No confirmed screen or draft is active. Ask “Backtest my strategy on TCS” to review the builder, or start a new screen.', local);
+      }
+      return;
+    }
     const reply = classifyReviewReply(text);
     if (handleApproval(reply, text)) return;
-    if (handleAwaitingSymbol(text)) return;
-
     const intent = parseBacktestIntent(text);
     if (intent.kind === 'negated') {
       append('assistant', 'Nothing was run. A negative instruction is never treated as approval.');
       return;
     }
+    if (intent.kind === 'workspace') {
+      handleBacktestFollowUp(text, intent.stockQuery, 'workspace');
+      return;
+    }
+    if (intent.kind === 'none' && handleAwaitingSymbol(text)) return;
     if (intent.kind === 'backtest') {
       handleBacktestFollowUp(text, intent.stockQuery);
       return;
@@ -540,23 +603,40 @@ export const AiCopilotDock: React.FC<Props> = ({
     setLoading(true);
     setScanError('');
 
+    const sharedWindow = turns.current;
     try {
       const data = await requestResearchChat({
         message: text,
         currentStrategy: current,
         originatingRevision,
         allowLocalFallback: allowLocal,
-        history: messages.slice(-20).map(message => ({ role: message.sender, text: message.text })),
-        ...(screenPlan ? { screenContext: { strategy: screenPlan.strategy, universe: screenPlan.universe } } : {}),
+        history: shareTurns ? turns.current : [],
+        ...(shareContext && activeMemory && !savedScreenOnly ? { screenContext: {
+          strategy: activeMemory.strategy, universe: activeMemory.universe,
+          mode: activeMemory.mode, asOf: activeMemory.asOf, focusSymbolId: focusedSymbol?.id,
+        } } : {}),
       }, controller.signal);
       if (generation.current !== owned) return;
       if (data.originatingRevision !== originatingRevision) throw new Error('This research response is stale.');
+      if (shareTurns && turns.current === sharedWindow && data.method !== 'unavailable') {
+        turns.current = [
+          ...turns.current.slice(-6),
+          { role: 'user', text: text.slice(0, 1000) },
+          { role: 'assistant', text: data.message.slice(0, 1000) },
+        ];
+      }
       append('assistant', data.message, {
         methodLabel: methodLabel(data.method, data.provider),
         warnings: data.warnings,
       });
       if (data.method === 'unavailable') setError(data.message);
 
+      if (data.kind === 'proposal' || data.kind === 'screen') {
+        setMemory(null);
+        setRestored(false);
+        setExpanded(false);
+        setValidatedResult(null);
+      }
       if (data.kind === 'proposal') {
         const parsed = parseStrategyProposal(data.proposal);
         assertProposalCurrent(parsed, originatingRevision, sourceSnapshot, JSON.stringify(strategy));
@@ -599,6 +679,11 @@ export const AiCopilotDock: React.FC<Props> = ({
             throw new Error('Real current data is unavailable. Demo results were not presented as stock matches.');
           }
           setScanResult(scanned);
+          const asOf = scanned.observationDates?.latest ?? scanned.matches.map(row => row.lastDate).sort().at(-1);
+          if (scanned.succeeded && asOf && scanned.mode && data.method !== 'unavailable') {
+            setMemory({ strategy: data.strategy, universe: data.universe, assumptions: data.assumptions,
+              method: data.method, mode: scanned.mode, asOf });
+          }
         } catch (caught) {
           if (generation.current === owned && !controller.signal.aborted) setScanError((caught as Error).message);
         } finally {
@@ -705,45 +790,40 @@ export const AiCopilotDock: React.FC<Props> = ({
   return (
     <section
       aria-label="Research conversation"
-      className={(full ? 'h-full' : 'h-full border-l border-white/10') + ' flex min-h-0 flex-col bg-[#111113]'}
+      data-welcome={welcome}
+      className={(full ? 'h-full' : 'h-full border-l border-white/10') + ' research-desk flex min-h-0 flex-col bg-[#111113]'}
       onKeyDown={event => { if (event.key === 'Escape' && onClose) onClose(); }}
     >
       <div className={(full ? 'max-w-[820px]' : 'max-w-[760px]') + ' mx-auto flex h-full min-h-0 w-full flex-col'}>
-        <div role="log" aria-live="polite" aria-label="Conversation" className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-10">
-          {archivedMessages.length > 0 && (
+        {activeMemory && (
+          <ResearchContext savedOnly={savedScreenOnly} title={activeMemory.strategy.name} ticker={activeMemory.focus?.ticker} cutoff={activeMemory.asOf}
+            mode={activeMemory.mode} restored={restored} expanded={expanded}
+            onInspect={() => setExpanded(value => !value)}
+            onForget={forgetContext}
+            onReview={focusedSymbol && !busy && !review ? () => prepareReview('screen', focusedSymbol) : undefined} />
+        )}
+        {expanded && activeMemory && (
+          <section aria-label="Remembered rules" className="max-h-[30vh] overflow-y-auto border-b border-white/10 px-5 py-3 text-sm">
+            <p className="whitespace-pre-line">{describeScreen(activeMemory)}</p>
+            <p className="mt-2 text-xs">Source: {activeMemory.method === 'external_ai' ? 'AI-assisted rule plan' : 'Built-in rules, not AI'}. No quotes, results or approvals are restored. Forget context removes the remembered rules and stock, not your messages or saved strategies.</p>
+          </section>
+        )}
+        {memory && !activeMemory && <p role="status" className="px-4 py-2 text-xs text-amber-200">
+          Saved screen inactive: the data mode is different or not confirmed.
+          <button className="ml-2 underline" onClick={forgetContext}>Forget context</button>
+        </p>}
+        <div role="log" aria-live="polite" aria-label="Conversation" className="research-thread min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-10">
+          {archived.messages.length > 0 && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-neutral-400">
-              <span>A previous conversation is saved in this browser.</span>
+              <span>{archiveFailed ? 'Previous conversation is only in this tab.' : 'A previous conversation is saved in this browser.'}</span>
+              <button type="button" onClick={() => archive({messages: [], context: null})} className="underline">Delete previous chat</button>
               <button type="button" onClick={restorePreviousConversation} className="underline decoration-neutral-600 underline-offset-2 hover:text-neutral-200">
-                Restore previous conversation ({archivedMessages.length})
+                Restore previous conversation ({archived.messages.length})
               </button>
             </div>
           )}
 
-          {welcome && (
-            <div className="mx-auto max-w-[680px] pt-6 sm:pt-16">
-              <p className="text-sm text-neutral-400">Stragy research</p>
-              {demo && <p className="mt-2 text-xs text-amber-200">Demo workspace · generated daily bars and an illustrative stock list, not current market data.</p>}
-              <h1 className="mt-3 text-3xl font-medium tracking-[-0.03em] text-neutral-100 sm:text-4xl">What would you like to research?</h1>
-              <p className="mt-4 max-w-[560px] text-sm leading-6 text-neutral-400">
-                Describe a goal in your own words. Stragy uses validated screens, drafts and backtests, shows its assumptions, and never places a broker order.
-              </p>
-              <div className="mt-7 flex flex-wrap gap-2">
-                {STARTERS.map(starter => (
-                  <button
-                    key={starter.label}
-                    type="button"
-                    onClick={() => { setPrompt(''); void submitText(starter.text); }}
-                    className="rounded-full border border-white/10 bg-white/[0.03] px-3.5 py-2 text-left text-xs text-neutral-300 transition hover:border-white/20 hover:text-neutral-100"
-                  >
-                    {starter.label}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-6 text-[11px] leading-5 text-neutral-600">
-                Local rule parsers and keyword tools are labelled honestly. External AI is used only when the server reports a connected provider; if it is unavailable, Stragy says so and never invents an answer.
-              </p>
-            </div>
-          )}
+          {welcome && <ResearchWelcome dataMode={dataMode} onSubmit={text => { setPrompt(''); void submitText(text); }} />}
 
           <div className="space-y-6">
             {messages.map(message => message.sender === 'user' ? (
@@ -753,7 +833,7 @@ export const AiCopilotDock: React.FC<Props> = ({
                 </div>
               </article>
             ) : (
-              <article key={message.id} className="max-w-[92%] space-y-1.5">
+              <article key={message.id} ref={message === messages.at(-1) ? lastReply : undefined} className="max-w-[92%] space-y-1.5">
                 <p className="text-[11px] uppercase tracking-wide text-neutral-500">Stragy</p>
                 <div className="text-sm leading-7 text-neutral-200 whitespace-pre-wrap break-words">{message.text}</div>
                 {message.methodLabel && <p className="text-[11px] text-neutral-500">{message.methodLabel}</p>}
@@ -784,14 +864,16 @@ export const AiCopilotDock: React.FC<Props> = ({
             )}
 
             {review && (
-              <BacktestReviewCard
-                review={review}
-                running={reviewStatus === 'running'}
-                error={reviewError}
-                onApprove={() => void runReview()}
-                onCancelReview={dismissReview}
-                onCancelRun={onCancelResearch ? cancelRun : undefined}
-              />
+              <div ref={reviewStart} className="scroll-mt-3">
+                <BacktestReviewCard
+                  review={review}
+                  running={reviewStatus === 'running'}
+                  error={reviewError}
+                  onApprove={() => void runReview()}
+                  onCancelReview={dismissReview}
+                  onCancelRun={onCancelResearch ? cancelRun : undefined}
+                />
+              </div>
             )}
 
             {proposal && (
@@ -863,7 +945,7 @@ export const AiCopilotDock: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="shrink-0 border-t border-white/8 bg-[#111113] px-4 py-3 sm:px-6 sm:py-4">
+        <div className="research-composer shrink-0 border-t border-white/8 bg-[#111113] px-4 py-3 sm:px-6 sm:py-4">
           <div className={(full ? 'max-w-[820px]' : 'max-w-[760px]') + ' mx-auto space-y-2'}>
             {applyStatus && <p role="status" className="text-xs text-neutral-400">{applyStatus}</p>}
             {clipboardStatus && <p role="status" className="text-xs text-neutral-400">{clipboardStatus}</p>}
@@ -891,12 +973,24 @@ export const AiCopilotDock: React.FC<Props> = ({
                 <div className="flex items-center justify-between gap-2">
                   <details className="relative text-[11px] text-neutral-500">
                     <summary className="cursor-pointer select-none rounded px-1 py-1 hover:text-neutral-300">Request options</summary>
-                    <div className="absolute bottom-full left-0 z-10 mb-2 w-64 rounded-xl border border-white/10 bg-[#1d1d20] p-3 shadow-xl">
+                    <div className="absolute bottom-full left-0 z-10 mb-2 max-h-[45vh] w-64 overflow-y-auto rounded-xl border border-white/10 bg-[#1d1d20] p-3 shadow-xl">
+                      <p className="mb-2 text-xs text-neutral-300">If external AI is configured, it can receive your request and current strategy. Extra context is optional.</p>
                       <label className="flex gap-2 text-xs text-neutral-300">
                         <input type="checkbox" checked={allowLocal} onChange={event => setAllowLocal(event.target.checked)} />
                         Allow local keyword fallback (not AI)
                       </label>
-                      <p className="mt-2 text-[11px] text-neutral-500">Local tools only understand explicit stop, target, trailing-stop and symbol edits.</p>
+                      <label className="mt-2 flex gap-2 text-xs text-neutral-300">
+                        <input type="checkbox" disabled={savedScreenOnly} checked={shareContext && !savedScreenOnly} onChange={event => setShareContext(event.target.checked)} />
+                        Include active screen rules, ticker and cutoff with follow-ups to the configured provider.
+                      </label>
+                      <label className="mt-2 flex gap-2 text-xs text-neutral-300">
+                        <input type="checkbox" checked={shareTurns} onChange={event => {
+                          turns.current = [];
+                          setShareTurns(event.target.checked);
+                        }} />
+                        Share up to four subsequent exchanges in this chat with the configured provider. No restored history or local approvals.
+                      </label>
+                      <p className="mt-2 text-[11px] text-neutral-400">Local tools can explain your rules, switch stocks and draft explicit risk changes without an AI call.</p>
                     </div>
                   </details>
                   <div className="flex items-center gap-2">
@@ -924,10 +1018,14 @@ export const AiCopilotDock: React.FC<Props> = ({
                 New chat
               </button>
             </div>
+            {((shareContext && !savedScreenOnly) || shareTurns) && <p role="status" className="text-xs text-amber-200">
+              Extra context enabled for configured AI: {[shareContext && !savedScreenOnly && 'screen rules', shareTurns && 'recent exchanges'].filter(Boolean).join(' and ')}.
+            </p>}
             <p className="text-[10px] text-neutral-700">{historyStatus} Research output is not investment advice.</p>
             <div className="flex flex-wrap gap-3 text-[11px] text-neutral-500">
+              {messages.length > 0 && <button type="button" onClick={() => resetConversation()} className="underline">Delete this chat</button>}
               {onClose && <button type="button" onClick={onClose} className="flex items-center gap-1 hover:text-neutral-300"><X size={12} /> Close chat</button>}
-              {archivedMessages.length > 0 && <button type="button" onClick={restorePreviousConversation} className="flex items-center gap-1 hover:text-neutral-300"><Plus size={12} /> Restore previous</button>}
+              {archived.messages.length > 0 && <button type="button" onClick={restorePreviousConversation} className="flex items-center gap-1 hover:text-neutral-300"><Plus size={12} /> Restore previous</button>}
             </div>
           </div>
         </div>

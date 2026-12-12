@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { requestMarketSnapshot, requestScan } from '../../client/api';
+import { requestBacktest, requestMarketSnapshot, requestScan } from '../../client/api';
 import { strategy } from '../fixtures/research';
 
 const receipt = { schemaVersion: 2, jobId: 'fixture-job', status: 'queued' };
@@ -96,4 +96,22 @@ describe('bounded asynchronous research job client', () => {
 it('rejects observation dates beyond the requested cutoff even when no stock matches',async()=>{
   fetchMock.mockResolvedValueOnce(response(receipt,202)).mockResolvedValueOnce(response(done('scan',scan({asOf:'2026-09-29',observationDates:{earliest:'2026-09-30',latest:'2026-09-30',staleSymbols:0}}))));
   await expect(requestScan({...input(),asOf:'2026-09-29'})).rejects.toMatchObject({code:'RESULT_IDENTITY_MISMATCH'});
+});
+
+it('explains a provider cooldown before job receipt without polling or auto-retrying', async () => {
+  fetchMock.mockResolvedValue(new Response(JSON.stringify({error:{code:'PROVIDER_HTTP', message:'Public data HTTP 429'}}),
+    {status:503, headers:{'Retry-After':'120'}}));
+  await expect(requestBacktest(input().strategy)).rejects.toMatchObject({
+    code:'PROVIDER_HTTP', status:503, message:expect.stringMatching(/rate-limited .*No generated prices.*manually after/),
+  });
+  await vi.advanceTimersByTimeAsync(130000);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+it('does not expose raw provider details or resubmit an unsuccessful scan', async () => {
+  fetchMock.mockResolvedValueOnce(response(receipt, 202)).mockResolvedValueOnce(response(done('scan', undefined,
+    {status:'failed', error:{code:'PROVIDER_UNAVAILABLE',message:'fixture diagnostic'}})));
+  await expect(requestScan(input())).rejects.toMatchObject({
+    code:'PROVIDER_UNAVAILABLE', message:expect.stringMatching(/^Price history is unavailable.*manually later\.$/),
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });

@@ -3,7 +3,22 @@ import { OHLCVBar } from '../../shared/strategy/types';
 import { getSymbolById } from './symbols';
 import { createYahooProvider, exchangeDate } from './yahooProvider';
 export type DataMode='demo'|'real';
-export class MarketDataError extends Error { constructor(public code:string,message:string,public retryAt?:number){super(message);this.name='MarketDataError';} }
+// Bound untrusted provider hints so a bad date cannot disable a worker indefinitely.
+export const MAX_PROVIDER_DELAY_MS = 24 * 60 * 60 * 1000;
+export class MarketDataError extends Error {
+  readonly retryAt?: number;
+  constructor(public code:string, message:string, retryAt?:number) {
+    super(message);
+    this.name = 'MarketDataError';
+    const now = Date.now();
+    if (retryAt !== undefined && Number.isSafeInteger(retryAt) && retryAt > now)
+      this.retryAt = Math.min(retryAt, now + MAX_PROVIDER_DELAY_MS);
+  }
+}
+export function recordRetryDeadline(result: {retryAt?: number}, error: unknown): void {
+  if (error instanceof MarketDataError && error.retryAt && error.retryAt > Date.now())
+    result.retryAt = Math.max(result.retryAt ?? 0, error.retryAt);
+}
 export interface LoadMarketOptions {mode?:DataMode;asOf?:string;start?:string;end?:string;allowStale?:boolean;}
 export interface MarketSeries {bars:OHLCVBar[];provenance:{mode:DataMode;source:string;symbolId:number;asOf:string;fetchedAt:string;requestedRange:{start?:string;end?:string};actualRange:{start:string;end:string};adjustment:string;checksum:string;coverage:string;freshness:string;warnings:string[];calendarVersion:string;providerSymbol?:string;exchangeTimezone?:string;providerMarketTime?:string;};}
 export const DATA_LIMITATIONS=['Licensing and real provider entitlement unverified','Fee schedules unverified','Current universe membership has survivorship bias'];

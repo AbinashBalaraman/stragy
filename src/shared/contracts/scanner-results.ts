@@ -37,6 +37,7 @@ const movers = z.object({
   sectorHeatmap: z.array(z.object({ sector: z.string(), avgChangePercent: finite, count, advances: count, declines: count })),
 });
 export const MarketSnapshotResultSchema = z.object({
+  retryAt: count.positive().max(8_640_000_000_000_000).optional(), // Unix milliseconds
   trends, movers: movers.optional(), errors: z.array(z.object({ symbolId: count, code: z.string(), ticker: z.string().optional() })).max(2500),
   provenance: provenance.optional(), coverage: z.object({ requested: count, succeeded: count, unavailable: count }),
   sourceCoverage: z.record(z.string(), count), universe: z.string(), requestedDate: date.optional(), mode: z.enum(['demo', 'real']),
@@ -48,6 +49,7 @@ export const MarketSnapshotResultSchema = z.object({
     ctx.addIssue({ code: 'custom', message: 'Market source coverage does not reconcile' });
 });
 export const ScanResultSchema = z.object({
+  retryAt: count.positive().max(8_640_000_000_000_000).optional(), // Unix milliseconds
   universe: z.string(), scanned: count, matched: count, scannedAt: z.string().min(1), dataSource: z.string(),
   matches: z.array(z.object({
     symbolId: count.positive(), ticker: z.string(), name: z.string(), sector: z.string(), lastDate: date,

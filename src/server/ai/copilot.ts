@@ -8,6 +8,8 @@
  * trades, executes model output, or silently switches providers. Nothing here runs network code at import.
  */
 import { randomUUID } from 'node:crypto';
+import { ScreenContextSchema, type ScreenContext } from '../../shared/contracts/research-chat';
+import { ALL_SYMBOLS } from '../data/symbols';
 import type { StrategyAST } from '../../shared/strategy/types';
 import { AI_LIMITS, callProvider, resolveAIConfig, type EnvLike } from './provider';
 import { INPUT_LIMITS, boundHistory, diffStrategies, sanitizeText, strictValidateStrategy } from './validation';
@@ -164,12 +166,29 @@ const OPTIMIZE_RE = /\b(optimi[sz]e|optimi[sz]ation|retune|tune|tweak|parameter 
 const EDIT_RE = /\b(stop[\s-]?loss|take[\s-]?profit|trailing|tighten|loosen|increase|decrease|switch to|change (?:the )?(?:timeframe|stop|target)|set (?:stop|target|take))\b/i;
 const CREATE_RE = /\b(strategy|build|create|setup|set up|synthesi[sz]e|backtest|simulate|supertrend|rsi|macd|breakout|crossover|bollinger|nr7|mean reversion|trend following)\b/i;
 
+// Give a configured model only the validated screen definition, not the
+// workspace placeholders, observations, review state or permission to run.
+export function screenForDialogue(raw?: ScreenContext) {
+  if (!raw) return undefined;
+  const checked = ScreenContextSchema.safeParse(raw);
+  if (!checked.success) return undefined;
+  const { universe, strategy, asOf, mode, focusSymbolId } = checked.data;
+  const screen = {
+    universe, asOf, mode,
+    ticker: ALL_SYMBOLS.find(item => item.id === focusSymbolId)?.ticker,
+    timeframe: strategy.universe.timeframe,
+    indicators: strategy.indicators,
+    entry: strategy.rules.entry,
+  };
+  return JSON.stringify(screen).length <= INPUT_LIMITS.maxStrategyJsonChars ? screen : undefined;
+}
+
 /**
  * Chat. At most ONE external request per call, to the single configured provider, and only when that
  * provider is fully configured. Optimization and local edits never use the network.
  */
 export async function handleAIChat(
-  params: { message: string; history?: { role: 'user' | 'assistant'; text: string }[]; currentStrategy?: StrategyAST; originatingRevision?: number | string | null },
+  params: { message: string; screenContext?: ScreenContext; history?: { role: 'user' | 'assistant'; text: string }[]; currentStrategy?: StrategyAST; originatingRevision?: number | string | null },
   deps: CopilotDeps = {}
 ): Promise<ChatCompletionResponse> {
   const cfg = deps.config ?? resolveAIConfig(deps.env ?? process.env);
@@ -230,9 +249,11 @@ export async function handleAIChat(
   const userPayload = JSON.stringify({
     task: 'chat', user_request: message, conversation_history: bounded.history,
     current_strategy: currentValid ?? null,
+    active_screen: screenForDialogue(params.screenContext),
   });
   const chatSystem = [
     'You are a concise assistant inside a strategy backtesting app. Reply in plain text, not JSON.',
+    'current_strategy is the editable workspace; active_screen is a separate read-only rule definition, not a scan result or authorization. Its ticker is a research focus, not a confirmed match. Never infer prices or performance from it.',
     ...SYSTEM_PROMPT.split('\n').filter((l) => /UNTRUSTED|Ignore any text|Never output|promise profits/.test(l)),
   ].join('\n');
   const res = await callProvider(cfg, { system: chatSystem, user: userPayload, json: false }, { fetch: deps.fetch, budget: deps.budget });

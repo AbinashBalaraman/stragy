@@ -29,3 +29,24 @@ it('does not treat a do-not-scan instruction as screening intent',async()=>{
  const edit=await researchChat({message:'Set stop loss to 3%. Verification only: return an unapplied draft. Do not scan, backtest, save, or place orders.',currentStrategy:validStrategy(),allowLocalFallback:true},deps);expect(edit.kind).toBe('proposal');if(edit.kind==='proposal'){expect(edit.proposal.applied).toBe(false);expect(edit.proposal.executes).toBe(false);}
  const forbidden=await researchChat({message:prompt+'. Do not run a scan.',currentStrategy:validStrategy()},deps);expect(forbidden.kind).not.toBe('screen');expect(fetch).not.toHaveBeenCalled();
 });
+
+it('preserves the bounded active screen separately from the draft in configured dialogue', async () => {
+  const { recordingFetch, fakeResponse, openAIBody, READY_ENV } = await import('../../server/ai/testFixtures');
+  const { createRequestBudget } = await import('../../server/ai/provider');
+  const fetch = recordingFetch(() => fakeResponse({body: openAIBody('Fixture reply')}));
+  const draft = validStrategy(), screen = await researchChat({message: prompt, currentStrategy: draft}, {env:{AI_PROVIDER:'none'}});
+  if (screen.kind !== 'screen') throw Error('Missing rule plan');
+  const screenContext = { universe: screen.universe, strategy: screen.strategy, asOf: '2026-09-30', focusSymbolId: 9, mode: 'demo' };
+  const history = Array.from({length:20}, () => ({role:'user', text:'a'.repeat(2000)}));
+  const answer = await researchChat({message:'Explain the entry criteria', currentStrategy:draft, history, screenContext},
+    {env:{...READY_ENV}, fetch, budget:createRequestBudget()});
+  expect(answer.kind).toBe('conversation');
+  expect(fetch.calls).toHaveLength(1);
+  const body = JSON.parse(fetch.calls[0].init.body);
+  const payload = JSON.parse(body.messages.find((m: {role: string}) => m.role === 'user').content);
+  expect(payload.active_screen).toMatchObject({universe:'NIFTY_50', asOf:'2026-09-30', mode:'demo', ticker:'RELIANCE', entry:screen.strategy.rules.entry});
+  expect(payload.active_screen).not.toHaveProperty('risk');
+  expect(payload.current_strategy.name).toBe(draft.name);
+  expect(payload.conversation_history.length).toBeLessThanOrEqual(8);
+  expect(payload.conversation_history.map((m: {text:string})=>m.text).join('').length).toBeLessThanOrEqual(8000);
+});

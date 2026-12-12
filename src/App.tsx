@@ -1,24 +1,32 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { StrategyAST, SymbolMeta, BacktestResponse } from './shared/strategy/types';
+import { useInstruments } from './client/useInstruments';
+import { StrategyAST, BacktestResponse } from './shared/strategy/types';
 import { STRATEGY_TEMPLATES } from './shared/strategy/templates';
 import { loadWorkspaceState, saveWorkspaceWithLock, snapshotStrategy, RequestOwner, WORKSPACE_KEY, type WorkspaceRevision } from './client/workspace';
-import { readStrategyLibrary, commitStrategyLibrary } from './client/strategyLibrary';
 import { scannerBacktestOptions } from './components/scanner/scannerRequestContext';
 import { requestBacktest } from './client/api';
 import type { RunRequestOptions } from './client/api';
 import { AppShell, type AppView } from './components/layout/AppShell';
+import { SymbolSearchSelector } from './components/layout/SymbolSearchSelector';
+import { commitStrategyLibrary, readStrategyLibrary } from './client/strategyLibrary';
 import { AiCopilotDock } from './components/chat/AiCopilotDock';
 import { StrategyBuilder } from './components/strategy/StrategyBuilder';
 import { ResultsDashboard } from './components/results/ResultsDashboard';
 import { MarketScannerView } from './components/scanner/MarketScannerView';
 import { StrategyLibraryView } from './components/library/StrategyLibraryView';
-import { SymbolSearchSelector } from './components/layout/SymbolSearchSelector';
+
+
+type RunSource = 'Builder' | 'Scanner' | 'Rerun' | 'Chat';
+interface FailedAttempt {
+  source: RunSource;
+  snapshot: StrategyAST;
+  options: RunRequestOptions;
+  message: string;
+}
 
 export default function App() {
-  const [activeView, setActiveView] = useState<AppView>('chat');
-  const [newConversationSignal, setNewConversationSignal] = useState(0);
-  const [symbols, setSymbols] = useState<SymbolMeta[]>([]);
-  const [dataMode, setDataMode] = useState<'real' | 'demo' | 'unknown'>('unknown');
+  const [activeTab, setActiveTab] = useState<AppView>('builder');
+  const {symbols, dataMode, status: instrumentStatus, retry} = useInstruments();
   const [initialWorkspace] = useState(() => loadWorkspaceState(() => localStorage, STRATEGY_TEMPLATES[0].strategy, { deferLegacyCommit: true }));
   const [strategy, setStrategy] = useState<StrategyAST>(initialWorkspace.strategy);
   const savedRevision = useRef<WorkspaceRevision>(initialWorkspace.revision);
@@ -30,8 +38,14 @@ export default function App() {
   const [previousStrategy, setPreviousStrategy] = useState<StrategyAST | null>(null);
   const [comparisonResults, setComparisonResults] = useState<BacktestResponse[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [failed, setFailed] = useState<FailedAttempt | null>(null);
+  const resultsPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (failed && resultsPanel.current) resultsPanel.current.scrollTop = 0;
+  }, [failed]);
   const [runError, setRunError] = useState('');
   const [saveStatus, setSaveStatus] = useState('Saving');
+  const [newChat, setNewChat] = useState(0);
   const owner = useRef(new RequestOwner());
   const controller = useRef<AbortController | null>(null);
 
@@ -49,261 +63,166 @@ export default function App() {
     });
     return () => { mounted = false; };
   }, [strategy]);
-
   useEffect(() => {
     const changed = (event: StorageEvent) => {
-      if (event.key === WORKSPACE_KEY && event.newValue !== savedRevision.current) setSaveStatus('Not saved: another browser tab changed this workspace. Your draft is retained; export it before replacing or reloading.');
+      if (event.key === WORKSPACE_KEY && event.newValue !== savedRevision.current) setSaveStatus('Not saved: another tab changed this workspace. Your draft is retained; export it before replacing or reloading.');
     };
     window.addEventListener('storage', changed);
     return () => window.removeEventListener('storage', changed);
   }, []);
-
-  useEffect(() => {
-    const abort = new AbortController();
-    fetch('/api/symbols', { signal: abort.signal }).then(response => {
-      if (!response.ok) throw new Error('Instrument list unavailable. Try reloading later. No substitute symbols were selected.');
-      return response.json();
-    }).then(data => {
-      if (!Array.isArray(data.symbols)) throw new Error('Invalid symbols response');
-      setSymbols(data.symbols);
-      setDataMode(data.mode === 'real' ? 'real' : data.mode === 'demo' ? 'demo' : 'unknown');
-    }).catch(error => {
-      if (!abort.signal.aborted) setRunError((error as Error).message);
-    });
-    return () => {
-      abort.abort();
-      controller.current?.abort();
-      owner.current.invalidate();
-    };
-  }, []);
-
-  const invalidateRun = () => {
-    owner.current.invalidate();
-    controller.current?.abort();
-    setIsLoading(false);
-  };
-  const changeStrategy = (next: StrategyAST) => {
-    invalidateRun();
-    setPreviousStrategy(strategy);
-    setStrategy(next);
-  };
-  const undoDraftChange = () => {
-    if (previousStrategy) {
-      invalidateRun();
-      setStrategy(previousStrategy);
-      setPreviousStrategy(null);
-    }
-  };
+  useEffect(() => () => {controller.current?.abort(); owner.current.invalidate();}, []);
+  const canRun = symbols.some(symbol => symbol.id === currentSymbolId);
+  const invalidateRun = () => {owner.current.invalidate(); controller.current?.abort(); setIsLoading(false);};
+  const changeStrategy = (next: StrategyAST) => { invalidateRun(); setPreviousStrategy(strategy); setStrategy(next); };
+  const undoDraftChange = () => { if (previousStrategy) { invalidateRun(); setStrategy(previousStrategy); setPreviousStrategy(null); } }; 
   const handleSymbolChange = (symbolId: number) => changeStrategy(snapshotStrategy(strategy, symbolId));
-
-  const runSnapshot = async (input: StrategyAST, switchToResults = true, options: RunRequestOptions = {}): Promise<BacktestResponse | null> => {
+  const runSnapshot = async (input: StrategyAST, source: RunSource = 'Builder', options: RunRequestOptions = {}): Promise<BacktestResponse | null> => {
     const inputSignature = JSON.stringify(input);
     let snapshot: StrategyAST;
-    try {
-      snapshot = snapshotStrategy(input);
-    } catch (error) {
-      setRunError((error as Error).message);
-      throw error;
-    }
-    controller.current?.abort();
-    controller.current = new AbortController();
-    const id = owner.current.begin();
-    setIsLoading(true);
-    setRunError('');
+    try { snapshot = snapshotStrategy(input); } catch (error) { setRunError((error as Error).message); throw error; }
+    controller.current?.abort(); controller.current = new AbortController();
+    const id = owner.current.begin(); setIsLoading(true); setRunError(''); setFailed(null);
     try {
       const result = await requestBacktest(snapshot, controller.current.signal, options);
       if (!owner.current.owns(id)) return null;
-      setBacktestResult(result);
-      setRunDraftSignature(inputSignature);
-      if (switchToResults) setActiveView('results');
+      if (result.symbol.id !== snapshot.universe.symbolId || (options.asOf && result.bars.at(-1)?.date !== options.asOf)) {
+        throw new Error('The result did not match the requested stock and cutoff. Check the instrument and try again.');
+      }
+      setBacktestResult(result); setRunDraftSignature(inputSignature); if (source !== 'Chat') setActiveTab('results');
       return result;
     } catch (error) {
-      if (owner.current.owns(id)) {
-        setRunError((error as Error).message);
-        throw error;
-      }
-      return null;
-    } finally {
-      if (owner.current.owns(id)) setIsLoading(false);
+      if (!owner.current.owns(id)) return null;
+      const message = (error as Error).message;
+      setFailed({source, snapshot, options, message});
+      throw error;
     }
+    finally {if (owner.current.owns(id)) setIsLoading(false);}
   };
-
   const handleRunBacktest = async () => {
-    if (!symbols.some(symbol => symbol.id === currentSymbolId)) {
-      setRunError('The draft instrument is unavailable. Select an available instrument in the builder or reload the list.');
+    if (!canRun) {
+      setRunError('Select an available instrument, or retry loading the list.');
       return;
     }
-    try { await runSnapshot(strategy); } catch { /* Visible error is owned above. */ }
+    try { await runSnapshot(strategy); } catch { /* Reported above the workspace. */ }
   };
-
-  // Analytics may be showing a chat or retained run, not the builder draft.
-  const rerunDisplayedStrategy = async () => {
+  const rerun = async () => {
     if (!backtestResult) return handleRunBacktest();
-    const { bars, strategy: displayed, metrics } = backtestResult;
+    const {bars, strategy: displayed, metrics} = backtestResult;
     const end = bars.at(-1)?.date;
-    if (!end) { setRunError('No evaluation window is available for this run.'); return; }
+    if (!end) {setRunError('The evaluation window is unavailable.'); return;}
     try {
-      await runSnapshot(displayed, true, { start: bars[0].date, end, asOf: end, initialCapital: metrics.initialCapital });
-    } catch { /* Visible error is owned above. */ }
+      await runSnapshot(displayed, 'Rerun', {start: bars[0].date, end, asOf: end, initialCapital: metrics.initialCapital});
+    } catch { /* Reported above the workspace. */ }
   };
-
-  /** Library/template loads intentionally open the advanced builder. */
-  const handleLoadStrategy = (input: StrategyAST) => {
-    try {
-      changeStrategy(snapshotStrategy(input));
-      setActiveView('builder');
-      return true;
-    } catch (error) {
-      setRunError((error as Error).message);
-      return false;
-    }
-  };
-
-  /** Chat apply updates the workspace draft only; it must not force the builder. */
-  const handleApplyVariation = (input: StrategyAST) => {
-    try {
-      changeStrategy(snapshotStrategy(input));
-      return true;
-    } catch (error) {
-      setRunError((error as Error).message);
-      return false;
-    }
-  };
-
-  const handleResearchBacktest = async (input: StrategyAST, asOf?: string) => {
-    return await runSnapshot(input, false, asOf ? scannerBacktestOptions(asOf) : {});
-  };
-
-  const saveStrategyToLibrary = async (input: StrategyAST) => {
-    const draft = snapshotStrategy(input);
-    const library = readStrategyLibrary(localStorage);
-    const next = await commitStrategyLibrary(localStorage, library.revision, { type: 'saveAs', strategy: draft, name: draft.name });
-    const saved = next.entries.at(-1);
-    return { name: saved?.revisions.at(-1)?.strategy.name ?? draft.name };
-  };
-
-  const handleNewChat = () => {
-    setNewConversationSignal(signal => signal + 1);
-    setActiveView('chat');
+  const selectRun = (result: BacktestResponse) => {
+    invalidateRun();
+    setFailed(null);
     setRunError('');
+    setBacktestResult(result);
+    setRunDraftSignature(null);
+    setActiveTab('results');
   };
-
+  const saveToLibrary = async (input: StrategyAST) => {
+    const draft = snapshotStrategy(input);
+    const current = readStrategyLibrary(localStorage);
+    await commitStrategyLibrary(localStorage, current.revision, {type:'saveAs', strategy:draft, name:draft.name});
+    return { name: draft.name };
+  };
+  const handleLoadStrategy = (input: StrategyAST) => { try {changeStrategy(snapshotStrategy(input)); setActiveTab('builder'); return true;} catch(e) {setRunError((e as Error).message); return false;} };
   const exportDraft = () => {
     const blob = new Blob([JSON.stringify(strategy, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'stragy-draft.json';
-    link.click();
+    const url = URL.createObjectURL(blob), link = document.createElement('a');
+    link.href = url; link.download = 'stragy-draft.json'; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 0);
   };
 
+
   const footer = (
-    <div className="space-y-1.5">
-      <p role="status" aria-live="polite">
-        {saveStatus}
-        {backtestResult && (runDraftSignature === null
-          ? ' · Retained run selected; builder draft unchanged'
-          : JSON.stringify(strategy) !== runDraftSignature
-            ? ' · Draft changed since this run'
-            : '')}
-      </p>
-      {previousStrategy && <button type="button" onClick={undoDraftChange} className="underline decoration-neutral-600 underline-offset-2 hover:text-neutral-300">Undo last draft change</button>}
-      {saveStatus.startsWith('Not saved:') && <button type="button" onClick={exportDraft} className="ml-3 underline decoration-neutral-600 underline-offset-2 hover:text-neutral-300">Export unsaved draft</button>}
+    <div role="status" aria-live="polite" className="text-xs">
+      {saveStatus}
+      {backtestResult && (runDraftSignature === null ? ' · Selected run, draft unchanged'
+        : JSON.stringify(strategy) !== runDraftSignature ? ' · Draft differs from this run' : '')}
+      {previousStrategy && <button type="button" onClick={undoDraftChange} className="ml-2 underline">Undo last draft change</button>}
+      {saveStatus.startsWith('Not saved:') && <button type="button" onClick={exportDraft} className="ml-2 underline">Export unsaved draft</button>}
     </div>
   );
 
   return (
-    <AppShell
-      activeView={activeView}
-      onNavigate={setActiveView}
-      onNewChat={handleNewChat}
-      dataMode={dataMode}
-      footer={footer}
-    >
-      {runError && (
-        <div role="alert" className="shrink-0 border-b border-red-400/20 bg-red-400/5 px-4 py-2 text-xs text-red-200 sm:px-6">
-          {runError}
-        </div>
+    <AppShell activeView={activeTab} dataMode={dataMode} onNavigate={setActiveTab} footer={footer}
+      onNewChat={() => { setNewChat(n => n + 1); setActiveTab('chat'); setRunError(''); }}>
+      {instrumentStatus === 'unavailable' && <div role="alert" className="instrument-warning">
+        <span>Instrument list unavailable. You can still edit your strategy. No substitute was selected.</span>
+        <button type="button" onClick={retry}>Retry instruments</button>
+      </div>}
+      {instrumentStatus === 'loading' && <div role="status" className="instrument-warning">Checking instruments…</div>}
+      {runError && <div role="alert" className="px-4 py-2 text-sm text-red-300">{runError}</div>}
+      {failed?.source === 'Builder' && activeTab === 'builder' && (
+        <div role="alert" className="px-4 py-2 text-sm text-red-300">Backtest failed for {symbols.find(s => s.id === failed.snapshot.universe.symbolId)?.ticker ?? 'instrument ' + failed.snapshot.universe.symbolId}. {failed.message}{backtestResult && ' Analytics still shows the previous completed run.'}</div>
       )}
-
-      <div
-        hidden={activeView !== 'chat'}
-        style={activeView === 'chat' ? undefined : { display: 'none' }}
-        className="flex min-h-0 flex-1 flex-col"
-      >
+      <div hidden={activeTab !== 'chat'} style={activeTab === 'chat' ? undefined : {display:'none'}}
+        className="flex min-h-0 flex-1 flex-col">
         <AiCopilotDock
-          variant="full"
-          dataMode={dataMode}
-          strategy={strategy}
-          symbols={symbols}
-          onApplyVariation={handleApplyVariation}
-          onResearchBacktest={handleResearchBacktest}
-          onOpenDetails={result => {
+          variant="full" strategy={strategy} symbols={symbols} dataMode={dataMode} newConversationSignal={newChat}
+          onApplyVariation={input => { changeStrategy(snapshotStrategy(input)); return true; }}
+          onResearchBacktest={(input, asOf) => runSnapshot(input, 'Chat', asOf ? scannerBacktestOptions(asOf) : {})}
+          onOpenDetails={selectRun} onSaveStrategy={saveToLibrary} onCancelResearch={() => {
             invalidateRun();
-            setBacktestResult(result);
-            setRunDraftSignature(null);
-            setActiveView('results');
+            // A discarded chat review cannot be resumed from Analytics.
+            setFailed(previous => previous?.source === 'Chat' ? null : previous);
           }}
-          onSaveStrategy={saveStrategyToLibrary}
-          onCancelResearch={invalidateRun}
-          newConversationSignal={newConversationSignal}
         />
       </div>
-
-      {activeView === 'builder' && (
+      {activeTab === 'builder' && (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-3 px-4 pt-4 text-xs text-neutral-400 sm:px-6">
-            <span>Instrument</span>
-            <SymbolSearchSelector
-              symbols={symbols}
-              showReferencePrices={dataMode === 'demo'}
-              currentSymbolId={currentSymbolId}
-              onSymbolChange={handleSymbolChange}
-            />
-          </div>
-          <StrategyBuilder
-            strategy={strategy}
-            onChange={changeStrategy}
-            onRunBacktest={handleRunBacktest}
-            isLoading={isLoading}
-          />
+          <StrategyBuilder strategy={strategy} onChange={changeStrategy} onRunBacktest={handleRunBacktest}
+            canRun={canRun} isLoading={isLoading} dataMode={dataMode}
+            instrument={<SymbolSearchSelector symbols={symbols} currentSymbolId={currentSymbolId}
+              showReferencePrices={dataMode === 'demo'} onSymbolChange={handleSymbolChange} />} />
         </div>
       )}
-
-      {activeView === 'results' && (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <ResultsDashboard
-            result={backtestResult}
-            comparisonResults={comparisonResults}
-            onReRun={rerunDisplayedStrategy}
-            onApplyStrategy={handleLoadStrategy}
-            onUpdateComparisonList={setComparisonResults}
-            onSelectActiveResult={result => {
-              invalidateRun();
-              setBacktestResult(result);
-              setRunDraftSignature(null);
-            }}
-            isLoading={isLoading}
-          />
+      {activeTab === 'results' && (
+        <div ref={resultsPanel} className="min-h-0 flex-1 overflow-y-auto">
+          {(failed || isLoading) && (
+            <div role={failed ? 'alert' : 'status'} className="mx-auto max-w-6xl p-4 text-sm text-amber-200">
+              {failed ? (
+                <p>{failed.source === 'Rerun' ? 'Rerun' : failed.source + ' backtest'} failed for {symbols.find(s => s.id === failed.snapshot.universe.symbolId)?.ticker ?? 'instrument ' + failed.snapshot.universe.symbolId}
+                  {failed.options.asOf && ' through ' + failed.options.asOf}. {failed.message}</p>
+              ) : <p>Backtest in progress…</p>}
+              {backtestResult
+                ? <p>Showing the previous successful run for {backtestResult.symbol.ticker} through {backtestResult.bars.at(-1)?.date}. All metrics and downloads below belong to that run.</p>
+                : <p>No results are available for this request.</p>}
+              {failed?.source === 'Scanner' && (
+                <button type="button" className="btn-primary-mint mt-2"
+                  onClick={() => void runSnapshot(failed.snapshot, 'Scanner', failed.options).catch(() => { /* The failure remains visible for another explicit retry. */ })}>
+                  Retry scanner backtest through {failed.options.asOf}
+                </button>
+              )}
+              {failed && !backtestResult && failed.source !== 'Scanner' && (
+                <button type="button" className="mt-2 underline" onClick={() => setActiveTab(failed.source === 'Chat' ? 'chat' : 'builder')}>
+                  Return to {failed.source === 'Chat' ? 'chat' : 'builder'}
+                </button>
+              )}
+            </div>
+          )}
+          {(backtestResult || (!failed && !isLoading)) && <ResultsDashboard canRun={canRun} result={backtestResult} comparisonResults={comparisonResults}
+            onReRun={rerun} onApplyStrategy={handleLoadStrategy} onUpdateComparisonList={setComparisonResults}
+            onSelectActiveResult={selectRun} isLoading={isLoading} />}
         </div>
       )}
-
-      {activeView === 'scanner' && (
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <MarketScannerView
-            strategy={strategy}
-            onSelectStockAndBacktest={(symbolId, asOf) => {
-              const next = snapshotStrategy(strategy, symbolId);
-              changeStrategy(next);
-              setActiveView('results');
-              void runSnapshot(next, true, scannerBacktestOptions(asOf)).catch(() => {});
-            }}
-          />
+      {activeTab === 'scanner' && (
+        <div role="region" aria-label="Market scanner" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto">
+          <MarketScannerView strategy={strategy} onSelectStockAndBacktest={(symId, asOf) => {
+            let options: RunRequestOptions;
+            try { options = scannerBacktestOptions(asOf); }
+            catch (error) { setRunError((error as Error).message); return; }
+            const next = snapshotStrategy(strategy, symId);
+            changeStrategy(next);
+            setActiveTab('results');
+            void runSnapshot(next, 'Scanner', options).catch(() => {});
+          }} />
         </div>
       )}
-
-      {activeView === 'library' && (
+      {activeTab === 'library' && (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <StrategyLibraryView onLoadStrategy={handleLoadStrategy} currentStrategy={strategy} />
         </div>
