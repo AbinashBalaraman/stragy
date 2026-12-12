@@ -348,6 +348,15 @@ export const AiCopilotDock: React.FC<Props> = ({
       }
       const strategySignature = canonicalStrategySignature(candidate);
       if (!strategySignature) throw new Error('The reviewed strategy did not pass canonical validation. Nothing was run.');
+      // A strategy name may mention a different stock. Only the selected ID
+      // identifies the Builder instrument, even when the review targets another.
+      let builderNote: string | undefined;
+      if (sourceType === 'workspace' && strategy.universe.symbolId !== symbol.id) {
+        const builder = symbols.find(item => item.id === strategy.universe.symbolId);
+        builderNote = builder
+          ? 'Builder stays on ' + builder.ticker + '.'
+          : 'Builder stock unverified. Your draft stays unchanged.';
+      }
       const next: BacktestReview = {
         id: 'review_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
         strategy: candidate,
@@ -356,6 +365,7 @@ export const AiCopilotDock: React.FC<Props> = ({
         sourceLabel: base.sourceLabel,
         generated: demo,
         sourceType,
+        builderNote,
         assumptions: base.assumptions,
         originSnapshot: JSON.stringify(strategy),
         strategySignature,
@@ -547,7 +557,8 @@ export const AiCopilotDock: React.FC<Props> = ({
       if (question.kind === 'summary') {
         if (review) {
           const source = review.sourceType === 'screen' ? 'Screen review with workspace risk settings' : review.sourceType === 'workspace' ? 'Workspace review' : 'Draft review';
-          append('assistant', describeStrategy(review.strategy, source, review.symbol.ticker, review.asOf), local);
+          const summary = describeStrategy(review.strategy, source, review.symbol.ticker, review.asOf);
+          append('assistant', review.builderNote ? summary + '\n' + review.builderNote : summary, local);
         } else if (validatedResult) {
           const data = summarizeRunData(validatedResult);
           const through = validatedResult.bars.at(-1)?.date ?? data.observedThrough;

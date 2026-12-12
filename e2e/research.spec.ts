@@ -201,6 +201,48 @@ async function ask(page: Page, text: string) {
   await page.getByRole('button', {name:'Send request'}).click();
 }
 
+test('the review target stays separate from the Builder stock and template name without submitting', async ({page}) => {
+  const writes: string[] = [];
+  await page.route('**/*', route => {
+    if (route.request().method() === 'GET') return route.continue();
+    writes.push(route.request().method());
+    return route.abort();
+  });
+  await page.goto('/');
+  const builderStock = page.locator('#btn-symbol-pill-trigger');
+  await expect(builderStock).toContainText('RELIANCE');
+  const template = await page.getByLabel('Strategy name').inputValue();
+  await expect(page.getByLabel('Strategy name')).toHaveValue(/Reliance/i);
+  // Change the actual Builder instrument without renaming the original template.
+  await builderStock.click();
+  await page.getByRole('button', {name: /^INFY\b/}).first().click();
+  await expect(builderStock).toContainText('INFY');
+  await navigate(page, 'Conversation');
+  await ask(page, 'Backtest my strategy on TCS');
+  const review = page.getByRole('article', {name: 'Backtest review'});
+  await expect(review.getByRole('heading', {name: 'Backtest TCS', exact: true})).toBeInViewport();
+  await expect(review.getByText('Builder stays on INFY.')).toBeInViewport();
+  await expect(review).toContainText('Workspace strategy “' + template + '”');
+  await ask(page, 'What are we testing?');
+  await expect(page.getByText(/Workspace review · TCS/)).toContainText('Builder stays on INFY.');
+  await review.getByRole('button', {name: 'Cancel review'}).click();
+  await expect(review).toHaveCount(0);
+  await navigate(page, 'Strategy builder');
+  await expect(builderStock).toContainText('INFY');
+  await expect(page.getByLabel('Strategy name')).toHaveValue(template);
+
+  // A valid, unbroken name must not push the review beyond a phone screen.
+  const longName = 'INFY' + 'x'.repeat(190);
+  await page.getByLabel('Strategy name').fill(longName);
+  await navigate(page, 'Conversation');
+  await ask(page, 'Backtest my strategy');
+  await expect(review.getByRole('heading', {name: 'Backtest INFY', exact: true})).toBeVisible();
+  await expect(review).toContainText(longName);
+  await expect(review).not.toContainText('Builder stays on');
+  expect(await review.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  expect(writes).toEqual([]);
+});
+
 test('review the builder against a different stock and recap the actual completed run', async ({page}) => {
   const writes: string[] = [];
   page.on('request', request => {
@@ -214,7 +256,8 @@ test('review the builder against a different stock and recap the actual complete
   await expect(page.getByText(/Workspace strategy · RELIANCE/)).toBeVisible();
   await ask(page,'Backtest my strategy on TCS');
   const review = page.getByRole('article',{name:'Backtest review'});
-  await expect(review).toContainText('Backtest TCS with “My saved setup”');
+  await expect(review.getByRole('heading', {name: 'Backtest TCS', exact: true})).toBeVisible();
+  await expect(review).toContainText('Workspace strategy “My saved setup”');
   await expect(review).toContainText('Generated demo bars only');
   await ask(page,'use these assumptions');
   expect(writes).toEqual([]);

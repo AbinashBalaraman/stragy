@@ -11,6 +11,8 @@ export interface BacktestReview {
   sourceLabel: string;
   generated?: boolean;
   sourceType: ReviewSource;
+  /** Builder stock at review time, described separately from the strategy name. */
+  builderNote?: string;
   assumptions: string[];
   originSnapshot: string;
   /** Canonical reviewed strategy content, frozen at review preparation. */

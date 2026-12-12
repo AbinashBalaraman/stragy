@@ -27,9 +27,12 @@ export const BacktestReviewCard: React.FC<Props> = ({ review, running, error, on
   });
   return (
     <article aria-label="Backtest review" className="rounded-2xl border border-sky-300/25 bg-[#191b1f] p-4 sm:p-5 space-y-4">
-      <header>
+      <header className="[overflow-wrap:anywhere]">
         <p className="text-[11px] uppercase tracking-wide text-sky-200/70">Review before running</p>
-        <h3 className="mt-1 text-lg font-semibold text-neutral-100">Backtest {review.symbol.ticker} with “{review.strategy.name}”</h3>
+        <h3 className="mt-1 text-lg font-semibold text-neutral-100">
+          Backtest {review.symbol.ticker}{review.sourceType !== 'workspace' && <> with “{review.strategy.name}”</>}
+        </h3>
+        {review.builderNote && <p className="text-sm text-sky-200">{review.builderNote}</p>}
         <p className="mt-1 text-xs text-neutral-400">{review.sourceLabel} · {running ? 'run in progress.' : error ? 'review kept for manual retry.' : 'nothing has been run or applied.'}</p>
       </header>
       {error && <p role="alert" className="rounded-lg border border-red-400/30 bg-red-400/5 px-3 py-2 text-xs text-red-200">Backtest did not complete: {error}</p>}
