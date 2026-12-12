@@ -6,7 +6,7 @@ import { parseConfig, redact, type RuntimeConfig } from './config';
 import { sourceCommit } from './buildInfo';
 import { ALL_SYMBOLS, NSE_SYMBOLS, UNIVERSE_OPTIONS, filterSymbolsByUniverse, getSymbolById } from './data/symbols';
 import { loadMarketSeries, getAvailableTradingDates, findNearestTradingDate, MarketDataError } from './data/realMarketData';
-import { calculateStockTrends, calculateMarketMovers, getSmartApiStatus, getSmartApiRateLimitsAndSpecs, getOptionChainData, getVolumeProfileAndVWAP, calculateGttBracketOrder, getBasisAndCalendarSpreads } from './data/smartApi';
+import { calculateStockTrends, calculateMarketMovers, getSmartApiStatus, getSmartApiRateLimitsAndSpecs, getOptionChainData, getVolumeProfileAndVWAP, calculateGttBracketOrder, getBasisAndCalendarSpreads, isSmartApiConfigured } from './data/smartApi';
 import { scanUniverse } from './backtest/scanner';
 import { runBacktest } from './backtest/engine';
 import { STRATEGY_TEMPLATES } from '../shared/strategy/templates';
@@ -46,7 +46,8 @@ export async function createApp(deps: AppDependencies = {}) {
   process.env.AI_COST_POLICY = config.AI_COST_POLICY;
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', false);
+  const trustedProxy = config.NODE_ENV === 'production' && (process.env.RENDER === 'true' || Boolean(process.env.RENDER_EXTERNAL_URL) || process.env.TRUST_PROXY === '1');
+  app.set('trust proxy', trustedProxy ? 1 : false);
   
   const repository = deps.repository ?? await ResearchRepository.open({ maxRuns: config.MAX_STORED_RUNS });
   const clients = new Map<string, { time: number; count: number }>();
@@ -68,7 +69,7 @@ export async function createApp(deps: AppDependencies = {}) {
     }
     const expectedOrigin = config.PUBLIC_ORIGIN ?? `${req.protocol}://${req.get('host')}`;
     if (req.method !== 'GET' && req.get('origin') && req.get('origin') !== expectedOrigin) return next(new ApiFailure(403, 'ORIGIN_REJECTED', 'Cross-origin writes are not allowed.'));
-    const key = req.socket.remoteAddress ?? 'unknown', now = Date.now();
+    const key = req.ip ?? req.socket.remoteAddress ?? 'unknown', now = Date.now();
     const c = clients.get(key);
     if (!c || now - c.time >= 60_000) clients.set(key, { time: now, count: 1 });
     else if (++c.count > 90) return next(new ApiFailure(429, 'RATE_LIMITED', 'Request budget exceeded; retry after one minute.'));
@@ -76,7 +77,7 @@ export async function createApp(deps: AppDependencies = {}) {
     next();
   });
   app.use(express.json({ limit: config.MAX_BODY_BYTES }));
-  app.get('/api/v2/capabilities', wrap(async (_req, res) => res.json({ schemaVersion: 2, mode: config.DATA_MODE, demo: config.DATA_MODE === 'demo', engineVersion: 'stragy-next-open-v2', executionPolicy: 'next_open_long_cash_v1', timeframes: ['1D'], directions: ['LONG'], orders: ['MARKET'], liveTrading: false, realDataConfigured: config.MARKET_PROVIDER === 'yahoo', marketProvider: config.MARKET_PROVIDER, dataDescription: config.DATA_MODE === 'real' ? 'Observed public daily OHLCV, delayed/end-of-day, not exchange tick streaming' : 'Generated demo data', persistence: config.STORAGE_MODE, jobs: !!deps.jobs, ai: getAIStatus(), limitations: ['Real data entitlement, instrument metadata, calendars, and fee schedules require verification.', 'Research only. No broker orders are submitted.'] })));
+  app.get('/api/v2/capabilities', wrap(async (_req, res) => res.json({ schemaVersion: 2, mode: config.DATA_MODE, demo: config.DATA_MODE === 'demo', engineVersion: 'stragy-next-open-v2', executionPolicy: 'next_open_long_cash_v1', timeframes: ['1D'], directions: ['LONG'], orders: ['MARKET'], liveTrading: false, realDataConfigured: config.MARKET_PROVIDER !== 'none', marketProvider: config.MARKET_PROVIDER, marketProviderConfigured: config.MARKET_PROVIDER === 'yahoo' ? true : config.MARKET_PROVIDER === 'angel' ? isSmartApiConfigured() : config.MARKET_PROVIDER === 'fyers' ? Boolean(process.env.FYERS_ACCESS_TOKEN?.trim()) : false, dataDescription: config.DATA_MODE === 'demo' ? 'Generated demo data' : config.MARKET_PROVIDER === 'angel' ? 'Broker-sourced Angel One daily OHLCV; end-of-day, redistribution entitlement unverified' : config.MARKET_PROVIDER === 'fyers' ? 'Broker-sourced Fyers daily OHLCV; end-of-day, redistribution entitlement unverified' : 'Observed public daily OHLCV, delayed/end-of-day, not exchange tick streaming', persistence: config.STORAGE_MODE, jobs: !!deps.jobs, ai: getAIStatus(), limitations: ['Real data entitlement, instrument metadata, calendars, and fee schedules require verification.', 'Research only. No broker orders are submitted.'] })));
   app.get('/api/symbols', wrap(async (_req, res) => {
     if (config.DATA_MODE === 'demo') return res.json({ success: true, symbols: ALL_SYMBOLS, mode: 'demo', membershipBasis: 'illustrative' });
     const membership = await resolveObservedUniverse('NIFTY_50');
@@ -87,6 +88,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.get('/api/strategy/templates', (_req, res) => res.json({ success: true, templates: STRATEGY_TEMPLATES }));
   app.get('/api/patterns', (_req, res) => res.json({ success: true, patterns: PATTERN_LIBRARY, method: 'local_reference' }));
   app.get('/api/smartapi/status', wrap(async (_req, res) => res.json({ success: true, ...await getSmartApiStatus() })));
+  app.get('/api/fyers/status', wrap(async (_req, res) => { const { getFyersStatus } = await import('./data/fyersClient'); res.json({ success: true, ...getFyersStatus() }); }));
   app.get('/api/smartapi/rate-limits', (_req, res) => res.json({ success: true, ...getSmartApiRateLimitsAndSpecs() }));
   app.get('/api/market/universes', (_req, res) => res.json({ success: true, universes: UNIVERSE_OPTIONS }));
   app.get('/api/market/dates', wrap(async (_req, res) => { await loadMarketSeries(NSE_SYMBOLS[0].id,{mode:config.DATA_MODE});const dates = getAvailableTradingDates(250); res.json({ success: true, count: dates.length, dates, mode: config.DATA_MODE, warning: 'Calendar sessions are not evidence of observed price availability for every symbol.' }); }));
@@ -102,7 +104,7 @@ export async function createApp(deps: AppDependencies = {}) {
     const existing = marketCache.get(key); if (existing && Date.now() - existing.time < 300000) return existing.value;
     const value = (async () => { if (deps.jobs) return await waitResult(deps.jobs.enqueue({kind:'market',universe,asOf:date,mode:config.DATA_MODE}).id) as MarketSnapshot; if (config.NODE_ENV !== 'test') throw new ApiFailure(503,'JOB_RUNNER_UNAVAILABLE','Bounded market worker is required.'); return buildMarketSnapshot(universe,date,config.DATA_MODE); })();
     marketCache.set(key,{time:Date.now(),value}); while(marketCache.size>5)marketCache.delete(marketCache.keys().next().value!);
-    value.catch(()=>{if(marketCache.get(key)?.value===value)marketCache.delete(key);});return value;
+    void value.then(snapshot=>{if((snapshot.status==='unavailable'||snapshot.coverage?.succeeded===0)&&marketCache.get(key)?.value===value)marketCache.delete(key);},()=>{if(marketCache.get(key)?.value===value)marketCache.delete(key);});return value;
   }
   app.post('/api/v2/market-snapshots', wrap(async(req,res)=>{if(!deps.jobs)throw new ApiFailure(503,'JOB_RUNNER_UNAVAILABLE','Market worker unavailable.');const p=parse(z.object({universe:z.string().max(40),asOf:DateSchema}),req.body);const job=deps.jobs.enqueue({kind:'market',universe:checkedUniverse(p.universe),asOf:p.asOf,mode:config.DATA_MODE},req.get('Idempotency-Key'));res.status(202).json({schemaVersion:2,jobId:job.id,status:job.status});}));
   app.get('/api/market/trends', wrap(async (req, res) => { const universe = parse(z.string().max(40), req.query.universe ?? 'ALL'); const date = parse(DateSchema, req.query.date); const data = await trendsFor(universe, date); res.json({ success: true, ...data, count: data.trends.length, date: data.trends[0]?.date ?? date, formattedDate: data.trends[0]?.formattedDate ?? date, isHistorical: !!date, mode: config.DATA_MODE }); }));

@@ -11,7 +11,7 @@
  *  - the key never appears in status, errors, or enumerable config properties
  */
 
-import { verifyFreeModel } from './freeModel';
+import { verifyFreeModel, VERIFIED_FREE_MODEL, VERIFIED_FREE_MODELS } from './freeModel';
 export type AIProviderName = 'none' | 'gemini' | 'openai' | 'openrouter' | 'deepseek' | 'tokenrouter';
 export const AI_PROVIDERS: readonly AIProviderName[] = ['none', 'gemini', 'openai', 'openrouter', 'deepseek', 'tokenrouter'];
 
@@ -128,7 +128,13 @@ export function resolveAIConfig(env: EnvLike = process.env): AIRuntimeConfig {
   // Only this provider's own key is consulted. Other providers' keys are never read.
   const key = (env[spec.keyEnv] ?? '').trim();
   if (provider === 'tokenrouter' && env.TOKENROUTER_BASE_URL && env.TOKENROUTER_BASE_URL.replace(/\/$/, '') !== 'https://api.tokenrouter.com/v1') return build(provider, null, 'invalid_provider');
-  const requestedModel = (env.AI_MODEL ?? (provider === 'tokenrouter' ? env.TOKENROUTER_MODEL : '') ?? '').trim();
+  let requestedModel = (env.AI_MODEL ?? (provider === 'tokenrouter' ? env.TOKENROUTER_MODEL : '') ?? '').trim();
+  // TokenRouter retires free models. In free-only mode, do not keep failing
+  // every request because Render still has an old AI_MODEL; select the current
+  // pinned zero-priced model instead. Operator-approved mode keeps the choice.
+  if (provider === 'tokenrouter' && env.AI_COST_POLICY === 'free-only' && requestedModel && !(VERIFIED_FREE_MODELS as readonly string[]).includes(requestedModel)) {
+    requestedModel = VERIFIED_FREE_MODEL;
+  }
   const model = requestedModel || spec.defaultModel;
 
   if (!key) return build(provider, model, 'missing_key', undefined, spec.host);

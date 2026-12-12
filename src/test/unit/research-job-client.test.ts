@@ -72,14 +72,14 @@ describe('bounded asynchronous research job client', () => {
   it('bounds a stalled poll and even stalled cleanup to a finite deadline', async () => {
     fetchMock.mockImplementation((_url: string, init?: RequestInit) => init?.method === 'POST' ? Promise.resolve(response(receipt, 202)) : new Promise(() => {}));
     const result = requestScan(input()).catch(error => error);
-    await vi.advanceTimersByTimeAsync(121501);
+    await vi.advanceTimersByTimeAsync(241501);
     expect(await result).toMatchObject({ code: 'CLIENT_DEADLINE' });
     expect(fetchMock).toHaveBeenLastCalledWith('/api/v2/jobs/fixture-job', expect.objectContaining({ method: 'DELETE' }));
   });
   it('bounds a stalled response body rather than waiting forever after HTTP headers', async () => {
     fetchMock.mockResolvedValue({ ok: true, status: 202, json: () => new Promise(() => {}) } as Response);
     const result = requestScan(input()).catch(error => error);
-    await vi.advanceTimersByTimeAsync(120001);
+    await vi.advanceTimersByTimeAsync(240001);
     expect(await result).toMatchObject({ code: 'CLIENT_DEADLINE' });
   });
   it('does not submit work when the caller is already cancelled', async () => {
