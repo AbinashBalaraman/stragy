@@ -383,6 +383,9 @@ export const AiCopilotDock: React.FC<Props> = ({
     append('assistant', detail);
   };
 
+  const clarifyExcludedStock = (sourceType: ReviewSource) =>
+    askForSymbol(sourceType, 'Which stock should I use instead? Reply with one NSE ticker. No review was prepared and nothing was run.');
+
   const handleBacktestFollowUp = (text: string, stockQuery: string | null, sourceType = currentBaseType()) => {
     supersedeReview();
     setAwaitingSymbolFor(null);
@@ -405,6 +408,7 @@ export const AiCopilotDock: React.FC<Props> = ({
       return;
     }
     const resolution = resolveStock(stockQuery, text, symbols);
+    if (resolution.status === 'excluded') return clarifyExcludedStock(sourceType);
     if (resolution.status === 'resolved') {
       prepareReview(sourceType, resolution.symbol);
       return;
@@ -430,6 +434,10 @@ export const AiCopilotDock: React.FC<Props> = ({
       return true;
     }
     const resolution = resolveStock(text, text, symbols);
+    if (resolution.status === 'excluded') {
+      clarifyExcludedStock(awaitingSymbolFor);
+      return true;
+    }
     if (resolution.status === 'resolved') {
       prepareReview(awaitingSymbolFor, resolution.symbol);
       return true;

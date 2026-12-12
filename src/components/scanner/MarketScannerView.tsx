@@ -125,6 +125,16 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   const [scanError, setScanError] = useState('');
   const [dataEvidence, setDataEvidence] = useState<Snapshot | null>(null);
   const marketEvaluated = dataEvidence && 'coverage' in dataEvidence ? dataEvidence.coverage.succeeded : 0;
+  const coverage = dataEvidence && 'coverage' in dataEvidence ? dataEvidence.coverage : null;
+  const partial = coverage && coverage.succeeded < coverage.requested;
+  const breadth = movers?.marketBreadth;
+  const ranked = breadth ? breadth.advances + breadth.declines + breadth.unchanged : 0;
+  const emptySide = (side: 'gainers' | 'losers') => {
+    if (!marketEvaluated) return (side === 'gainers' ? 'Gainers' : 'Losers') + ' unavailable: no evaluated price coverage.';
+    if (!ranked) return 'No eligible instruments to rank for this session.';
+    return 'No ' + side + ' among the ranked instruments for this session.' +
+      (partial ? ' The remaining instruments could not be evaluated.' : '');
+  };
   const latestModelsAvailable = marketEvaluated > 0 && !!latestDataCutoff && (!selectedDate || selectedDate === latestDataCutoff);
   const launchBacktest = (symbolId: number, observedDate?: string) => {
     if (contextKey !== currentContext.current) return;
@@ -136,6 +146,11 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   const coveredTradingDates = availableTradingDates.filter(session => !latestDataCutoff || session.date <= latestDataCutoff).map(session => ({...session, label: session.date, fullLabel: session.date + ' (calendar session; price coverage may be partial)', isLatest: session.date === latestDataCutoff}));
 
   const historicalSession = movers && (movers.isHistorical || (selectedDate && selectedDate < latestDataCutoff));
+  const dates = dataEvidence?.observationDates;
+  const mixedSessions = dates && dates.earliest !== dates.latest;
+  const volumeCoverage = movers?.volumeCoverage;
+  const volumeRows = movers?.volumeShockers ?? [];
+
   // Active universe metadata
   const baseUniverseConfig = UNIVERSE_LIST.find(u => u.id === selectedUniverse) || UNIVERSE_LIST[0];
   const officialMembership = dataEvidence?.mode === 'real' && dataEvidence.membership?.source === 'https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv';
@@ -508,7 +523,9 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                       : 'bg-[#141417] border-[rgba(236,236,237,0.08)] text-neutral-300'
                   }`}>
                     <Calendar className="w-2.5 h-2.5 text-cyan-400" />
-                    <span>{historicalSession ? `Historical Session: ${movers?.formattedDate || movers?.asOfDate}` : `Session: ${movers?.formattedDate || movers?.asOfDate || 'Cutoff unavailable'}`}</span>
+                    <span>{mixedSessions ? `Mixed sessions: ${dates.earliest} to ${dates.latest}`
+                      : historicalSession ? `Historical Session: ${movers?.formattedDate || movers?.asOfDate}`
+                      : `Session: ${movers?.formattedDate || movers?.asOfDate || 'Cutoff unavailable'}`}</span>
                   </span>
                 </div>
                 <p className="text-[11px] text-neutral-400">{currentUniverseConfig.description} {movers && marketEvaluated > (movers.totalFilteredCount ?? marketEvaluated) && 'Stock rankings exclude benchmark indices.'}</p>
@@ -527,13 +544,13 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-white">Top Gainers — {currentUniverseConfig.shortLabel}</h3>
-                    <p className="text-[10px] text-neutral-400">Largest percentage gains in the selected universe</p>
+                    <p className="text-[10px] text-neutral-400">Largest percentage gains among ranked instruments</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-[#141417] border border-emerald-500/30 text-emerald-400 font-mono font-bold">
                     <Calendar className="w-3 h-3 text-emerald-400" />
-                    <span>{movers?.formattedDate || movers?.asOfDate || coveredTradingDates[0]?.label || 'Latest'}</span>
+                    <span>{mixedSessions ? 'Mixed sessions' : movers?.formattedDate || movers?.asOfDate || coveredTradingDates[0]?.label || 'Latest'}</span>
                   </span>
                 </div>
               </div>
@@ -541,7 +558,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
               <div className="space-y-2.5">
                 {(!movers?.topGainers || movers.topGainers.length === 0) ? (
                   <div className="p-8 text-center text-neutral-400 text-xs border border-dashed border-[rgba(236,236,237,0.08)] rounded-xl">
-                    {marketEvaluated > 0 ? 'No gainers in the evaluated subset for this session; full-universe coverage is not established.' : 'Gainers unavailable: no evaluated price coverage.'}
+                    {emptySide('gainers')}
                   </div>
                 ) : (
                   movers.topGainers.map((stock, i) => (
@@ -615,13 +632,13 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-white">Top Losers — {currentUniverseConfig.shortLabel}</h3>
-                    <p className="text-[10px] text-neutral-400">Largest percentage declines in the selected universe</p>
+                    <p className="text-[10px] text-neutral-400">Largest percentage declines among ranked instruments</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-[#141417] border border-rose-500/30 text-rose-400 font-mono font-bold">
                     <Calendar className="w-3 h-3 text-rose-400" />
-                    <span>{movers?.formattedDate || movers?.asOfDate || coveredTradingDates[0]?.label || 'Latest'}</span>
+                    <span>{mixedSessions ? 'Mixed sessions' : movers?.formattedDate || movers?.asOfDate || coveredTradingDates[0]?.label || 'Latest'}</span>
                   </span>
                 </div>
               </div>
@@ -629,7 +646,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
               <div className="space-y-2.5">
                 {(!movers?.topLosers || movers.topLosers.length === 0) ? (
                   <div className="p-8 text-center text-neutral-400 text-xs border border-dashed border-[rgba(236,236,237,0.08)] rounded-xl">
-                    {marketEvaluated > 0 ? 'No losers in the evaluated subset for this session; full-universe coverage is not established.' : 'Losers unavailable: no evaluated price coverage.'}
+                    {emptySide('losers')}
                   </div>
                 ) : (
                   movers.topLosers.map((stock, i) => (
@@ -700,27 +717,26 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
       {/* TAB 2: VOLUME SHOCKERS & 52-WEEK HIGH/LOW RADAR */}
       {activeTab === 'volume_52w' && (
         <div className="space-y-4">
-          {/* Volume Shockers Section */}
-          <div className="bg-[#161619] border border-[rgba(236,236,237,0.08)] rounded-2xl p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between pb-2 border-b border-[rgba(236,236,237,0.08)]">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                  <Zap className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-white">Volume Shockers (Volume Surge Multiplier)</h3>
-                  <p className="text-xs text-neutral-400">
-                    Stocks with heavy institutional activity trading well above their 20-day average volume
-                  </p>
-                </div>
-              </div>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20 font-mono">
-                Volume Expansion &gt; 1.2x
-              </span>
+          <section aria-label="Volume surges" className="bg-[#161619]/80 border border-[rgba(236,236,237,0.08)] rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
+              <h3 className="flex items-center gap-2 text-sm font-bold text-white">
+                <Zap aria-hidden="true" className="w-4 h-4 text-amber-400" />Volume surges
+              </h3>
+              <span className="text-xs text-amber-300">Above 1.20× the 20-session average</span>
             </div>
-
+            {volumeCoverage && movers && <div className="text-xs text-neutral-300 space-y-1">
+              <p>{movers.asOfDate} · {volumeCoverage.compared} compared
+                {volumeCoverage.older > 0 && ` · ${volumeCoverage.older} older quote${volumeCoverage.older === 1 ? '' : 's'} excluded`}
+                {volumeCoverage.missing > 0 && ` · ${volumeCoverage.missing} without comparable volume`}</p>
+              <p className="text-neutral-400">Up to eight results. The average includes this session. Multiples are rounded to two decimals.</p>
+            </div>}
+            {!volumeRows.length && <p role="status" className="text-sm text-neutral-300">
+              {isLoadingTrends ? 'Checking volume…' : !volumeCoverage?.compared
+                ? 'Volume comparison unavailable for this session.'
+                : 'No volume surges among the instruments compared.' + (partial ? ' Other instruments could not be evaluated.' : '')}
+            </p>}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {movers?.volumeShockers.map(s => (
+              {volumeRows.map(s => (
                 <div
                   key={`vol_${s.id}_${s.ticker}`}
                   className="p-3.5 bg-[#141417] border border-[rgba(236,236,237,0.08)] hover:border-amber-500/40 rounded-xl space-y-2.5 transition-all"
@@ -728,7 +744,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                   <div className="flex items-start justify-between">
                     <div>
                       <span className="font-extrabold text-sm text-white">{s.ticker}</span>
-                      <p className="text-[11px] text-neutral-400">{s.sector}</p>
+                      <p className="text-[11px] text-neutral-400">{s.sector} · {s.date}</p>
                     </div>
                     <div className="text-right">
                       <span className="font-bold text-xs text-white">₹{s.ltp.toFixed(2)}</span>
@@ -741,10 +757,10 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                   <div className="p-2 bg-[#161619]/80 rounded-lg border border-[rgba(236,236,237,0.08)]/60 flex items-center justify-between text-xs font-mono">
                     <div>
                       <span className="text-neutral-500 block text-[9px]">Volume Surge</span>
-                      <span className="font-extrabold text-amber-400">{s.volumeRatio}x of 20D Avg</span>
+                      <span className="font-extrabold text-amber-400">{s.volumeRatio.toFixed(2)}× average</span>
                     </div>
                     <div className="text-right">
-                      <span className="text-neutral-500 block text-[9px]">Today Volume</span>
+                      <span className="text-neutral-500 block text-[9px]">Session volume</span>
                       <span className="text-neutral-300 font-semibold">{(s.volume / 100000).toFixed(1)} Lakhs</span>
                     </div>
                   </div>
@@ -759,7 +775,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                 </div>
               ))}
             </div>
-          </div>
+          </section>
 
           {/* 52-Week High/Low Radar */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -970,32 +986,25 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
       {activeTab === 'breadth_sectors' && (
         <div className="space-y-4">
           {/* Breadth Overview */}
-          {movers && (
-            <div className="bg-[#161619] border border-[rgba(236,236,237,0.08)] rounded-2xl p-4 sm:p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-white">NSE Market Breadth (Advances vs Declines)</h3>
-                <span className="text-xs font-mono font-bold text-neutral-300">
-                  ADR: <span className="text-cyan-400">{movers.marketBreadth.advanceDeclineRatio}</span> ({movers.marketBreadth.bullishPercent}% Bullish)
-                </span>
+          {breadth && ranked > 0 ? (
+            <div className="bg-[#161619]/80 border border-[rgba(236,236,237,0.08)] rounded-2xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-white">Breadth of ranked instruments</h3>
+                {partial && coverage && <span className="text-xs text-amber-300">
+                  Partial coverage: {coverage.succeeded} of {coverage.requested} evaluated
+                </span>}
               </div>
-
-              {/* Progress Bar */}
-              <div className="w-full h-4 bg-[#141417] rounded-full overflow-hidden flex border border-[rgba(236,236,237,0.08)]">
-                <div
-                  style={{ width: `${movers.marketBreadth.bullishPercent}%` }}
-                  className="h-full bg-gradient-to-r from-emerald-600 to-emerald-400 flex items-center justify-center text-[10px] font-bold text-[#0c0c0e]"
-                >
-                  {movers.marketBreadth.advances} Advancing
-                </div>
-                <div
-                  style={{ width: `${100 - movers.marketBreadth.bullishPercent}%` }}
-                  className="h-full bg-gradient-to-r from-rose-600 to-rose-400 flex items-center justify-center text-[10px] font-bold text-white"
-                >
-                  {movers.marketBreadth.declines} Declining
-                </div>
+              <p className="text-xs text-neutral-300">
+                {breadth.advances} advanced · {breadth.declines} declined · {breadth.unchanged} unchanged
+                {breadth.declines > 0 && <> · A/D ratio: {breadth.advanceDeclineRatio}</>}
+              </p>
+              <div aria-hidden="true" className="flex h-3 overflow-hidden rounded-full">
+                <div style={{ flex: breadth.advances }} className="bg-emerald-400" />
+                <div style={{ flex: breadth.declines }} className="bg-rose-500" />
+                <div style={{ flex: breadth.unchanged }} className="bg-neutral-500" />
               </div>
             </div>
-          )}
+          ) : coverage && <p role="status" className="text-xs text-neutral-400">Breadth unavailable: no ranked instruments.</p>}
 
           {/* Sector Heatmap Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">

@@ -53,6 +53,7 @@ export function parseBacktestIntent(text: string): BacktestIntent {
 export type StockResolution =
   | { status: 'resolved'; symbol: SymbolMeta }
   | { status: 'ambiguous'; candidates: SymbolMeta[] }
+  | { status: 'excluded' }
   | { status: 'missing' };
 
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -72,6 +73,11 @@ function wholeToken(haystack: string, needle: string): boolean {
  */
 export function resolveStock(query: string | null, fullText: string, symbols: SymbolMeta[]): StockResolution {
   if (!symbols.length) return { status: 'missing' };
+  // A mentioned ticker may be the one the user explicitly ruled out.
+  // Clarify mixed replacements too, rather than picking a symbol by position.
+  if (/\b(?:no|not|never|don't|except|exclud(?:e|ing)|avoid|skip|without|anything\s+but|other\s+than|instead\s+of)\b/i.test(refusalText(fullText))) {
+    return { status: 'excluded' };
+  }
   const wanted = query ? normalizeTicker(query) : '';
   const text = fullText.toUpperCase();
 

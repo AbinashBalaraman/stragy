@@ -644,6 +644,7 @@ export interface MarketMoversData {
   topGainers: StockTrendData[];
   topLosers: StockTrendData[];
   volumeShockers: StockTrendData[];
+  volumeCoverage?: { compared: number; older: number; missing: number };
   nearFiftyTwoWeekHigh: StockTrendData[];
   nearFiftyTwoWeekLow: StockTrendData[];
   derivativesBuildup: {
@@ -688,19 +689,28 @@ export function calculateMarketMovers(trends: StockTrendData[], universe: string
     }
   }
 
-  const latestDate = targetPool[0]?.date || requestedDate || new Date().toISOString().split('T')[0];
-  const latestFormattedDate = targetPool[0]?.formattedDate || latestDate;
+  // Rows arrive in instrument-id order, not chronological order. A delayed
+  // constituent must not set the session for a newer observation.
+  const latest = targetPool.reduce<StockTrendData | undefined>((best, row) =>
+    row.date && (!best?.date || row.date > best.date) ? row : best, undefined);
+  const latestDate = latest?.date || requestedDate || new Date().toISOString().split('T')[0];
+  const latestFormattedDate = latest?.formattedDate || latestDate;
   const availableTradingSessions = observedSessions ?? tradingSessionsFromDates(targetPool.flatMap(t=>t.date?[t.date]:[]),getDataMode());
   const isHistorical = requestedDate ? requestedDate !== availableTradingSessions[0]?.date : false;
 
-  // Top Gainers (highest % change)
-  const topGainers = [...targetPool].sort((a, b) => b.changePercent - a.changePercent).slice(0, 8);
+  // Rank each side independently. A small or one-sided sample must never
+  // turn a rising stock into a dip candidate (or a flat stock into either).
+  const topGainers = targetPool.filter(t => t.changePercent > 0).sort((a, b) => b.changePercent - a.changePercent).slice(0, 8);
+  const topLosers = targetPool.filter(t => t.changePercent < 0).sort((a, b) => a.changePercent - b.changePercent).slice(0, 8);
 
-  // Top Losers (lowest % change)
-  const topLosers = [...targetPool].sort((a, b) => a.changePercent - b.changePercent).slice(0, 8);
-
-  // Volume Shockers (Volume Ratio > 1.25x of 20D average)
-  const volumeShockers = [...targetPool].sort((a, b) => b.volumeRatio - a.volumeRatio).slice(0, 8);
+  // Compare the displayed two-decimal multiples on one observed session.
+  // Older observations remain available in the per-stock trend data.
+  const comparable = targetPool.filter(row => row.date === latestDate &&
+    row.avg20Volume > 0 && Number.isFinite(row.volumeRatio));
+  const older = targetPool.filter(row => row.date && row.date < latestDate).length;
+  const volumeCoverage = { compared: comparable.length, older, missing: targetPool.length - comparable.length - older };
+  const volumeShockers = comparable.filter(row => row.volumeRatio > 1.2)
+    .sort((a, b) => b.volumeRatio - a.volumeRatio || a.id - b.id).slice(0, 8);
 
   // Near 52-Week High (< 4.5% distance)
   const nearFiftyTwoWeekHigh = [...targetPool].filter(t => t.distFrom52WHigh <= 6.0).sort((a, b) => a.distFrom52WHigh - b.distFrom52WHigh);
@@ -751,6 +761,7 @@ export function calculateMarketMovers(trends: StockTrendData[], universe: string
     topGainers,
     topLosers,
     volumeShockers,
+    volumeCoverage,
     nearFiftyTwoWeekHigh,
     nearFiftyTwoWeekLow,
     derivativesBuildup: {

@@ -57,6 +57,12 @@ describe('unambiguous stock resolution', () => {
     expect(resolveStock('tcs.ns', 'test tcs.ns', symbols)).toMatchObject({ status: 'resolved', symbol: { id: 9 } });
   });
 
+  it.each(['no TCS', 'please, no TCS', 'not TCS', 'anything except TCS', 'anything but TCS', 'don’t use TCS', 'not TCS, use RELIANCE'])(
+    'does not infer a ticker from an exclusion: %s', text => {
+      expect(resolveStock(text, text, symbols)).toEqual({status: 'excluded'});
+    },
+  );
+
   it('reports ambiguity instead of guessing an instrument', () => {
     const resolution = resolveStock('REL', 'backtest this on REL', symbols);
     expect(resolution.status).toBe('ambiguous');

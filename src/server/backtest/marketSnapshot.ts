@@ -23,5 +23,5 @@ export async function buildMarketSnapshot(universe:string,date?:string,mode:Data
   result.status=result.trends.length===0?'unavailable':result.trends.length===result.coverage.requested?'complete':'partial';
   if(!result.trends.length)result.warnings=[...(result.warnings??[]),'No usable observations; empty results do not establish no market movers'];
   if(result.observationDates&&result.observationDates.earliest!==result.observationDates.latest)result.warnings=[...(result.warnings??[]),'Latest observed dates vary across symbols: '+result.observationDates.earliest+' through '+result.observationDates.latest];
-  result.movers=calculateMarketMovers(result.trends,universe,result.trends[0]?.date,tradingSessionsFromDates([...observedDates],mode));result.coverage.succeeded=result.trends.length;result.coverage.unavailable=result.errors.length;return result;
+  result.movers=calculateMarketMovers(result.trends,universe,date,tradingSessionsFromDates([...observedDates],mode));result.coverage.succeeded=result.trends.length;result.coverage.unavailable=result.errors.length;return result;
 }

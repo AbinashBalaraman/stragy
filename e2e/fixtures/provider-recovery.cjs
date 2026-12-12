@@ -9,7 +9,7 @@ const tickers = [...new Set(['RELIANCE', ...NSE_SYMBOLS.map(s => s.ticker)])]
 const csv = ['Company Name,Industry,Symbol,Series,ISIN Code',
   ...tickers.map((ticker, i) => `Fixture ${i},Synthetic,${ticker},EQ,INE${String(i).padStart(9,'0')}`)].join('\n');
 
-function chart(symbol) {
+function chart(symbol, mixed = false) {
   const timestamp = [];
   const day = new Date();
   day.setUTCHours(4, 0, 0, 0);
@@ -17,9 +17,11 @@ function chart(symbol) {
     day.setUTCDate(day.getUTCDate() - 1);
     if (day.getUTCDay() % 6) timestamp.unshift(day.getTime() / 1000);
   }
+  if (mixed && symbol === 'RELIANCE.NS') timestamp.pop();
+  const lastVolume = !mixed ? 100000 : symbol === 'RELIANCE.NS' ? 300000 : symbol === 'TCS.NS' ? 150000 : 100000;
   const close = timestamp.map((_, i) => 100 + i);
   const quote = { open: close.map(x => x - 1), high: close.map(x => x + 1), low: close.map(x => x - 2),
-    close, volume: close.map(() => 100000) };
+    close, volume: close.map((_, i) => i === close.length - 1 ? lastVolume : 100000) };
   return Response.json({ chart: { result: [{ meta: { symbol, currency: 'INR', exchangeTimezoneName: 'Asia/Kolkata',
     regularMarketTime: timestamp.at(-1) }, timestamp, indicators: { quote: [quote] } }] } });
 }
@@ -33,6 +35,9 @@ globalThis.fetch = async input => {
   if (url.origin === 'https://query2.finance.yahoo.com' && url.pathname.startsWith('/v8/finance/chart/')) {
     const symbol = decodeURIComponent(url.pathname.split('/').pop());
     fs.appendFileSync('attempts.log', symbol + '\n');
+    if (fs.existsSync('mixed-volume') && ['RELIANCE.NS', 'HDFCBANK.NS', 'TCS.NS'].includes(symbol)) {
+      return chart(symbol, true);
+    }
     if (fs.existsSync('allow-one') && symbol === 'RELIANCE.NS') {
       fs.unlinkSync('allow-one');
       return chart(symbol);

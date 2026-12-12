@@ -31,6 +31,7 @@ const movers = z.object({
   universe: z.string().optional(), asOfDate: date, formattedDate: z.string(), isHistorical: z.boolean().optional(),
   availableTradingSessions: z.array(z.object({ date, label: z.string(), isLatest: z.boolean() })).optional(),
   totalFilteredCount: count.optional(), topGainers: trends, topLosers: trends, volumeShockers: trends,
+  volumeCoverage: z.object({ compared: count, older: count, missing: count }).optional(),
   nearFiftyTwoWeekHigh: trends, nearFiftyTwoWeekLow: trends,
   derivativesBuildup: z.object({ longBuildup: trends, shortCovering: trends, shortBuildup: trends, longUnwinding: trends }),
   marketBreadth: z.object({ advances: count, declines: count, unchanged: count, advanceDeclineRatio: finite, bullishPercent: finite }),

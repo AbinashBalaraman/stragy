@@ -330,6 +330,7 @@ export interface MarketMoversData {
   topGainers: StockTrendData[];
   topLosers: StockTrendData[];
   volumeShockers: StockTrendData[];
+  volumeCoverage?: { compared: number; older: number; missing: number };
   nearFiftyTwoWeekHigh: StockTrendData[];
   nearFiftyTwoWeekLow: StockTrendData[];
   derivativesBuildup: {

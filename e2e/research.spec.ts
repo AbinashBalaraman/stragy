@@ -357,3 +357,33 @@ test('resetting a failed chat review removes only its warning and retains comple
   }
   expect(attempts).toBe(2);
 });
+
+test('a rejected ticker is not a selection while clarifying the stock', async ({page}) => {
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') writes.push(new URL(request.url()).pathname);
+  });
+  await page.goto('/');
+  await expect(page.getByRole('button', {name: 'Run backtest', exact: true})).toBeEnabled();
+  await navigate(page, 'Conversation');
+  await ask(page, 'What are we testing?');
+  await ask(page, 'Backtest my strategy on');
+  await expect(page.getByText(/Which stock should I test/)).toBeVisible();
+  const review = page.getByRole('article', {name: 'Backtest review'});
+  await ask(page, 'no TCS');
+  await expect(page.getByText(/No backtest was prepared/)).toBeVisible();
+  await expect(review).toHaveCount(0);
+  await ask(page, 'Backtest my strategy on no TCS');
+  await expect(page.getByText(/Which stock should I use instead/)).toBeVisible();
+  await expect(review).toHaveCount(0);
+  for (const refusal of ['please, no TCS', 'not TCS', 'anything except TCS', 'not TCS, use INFY']) {
+    await ask(page, refusal);
+    await expect(page.getByText(/Which stock should I use instead/).last()).toBeVisible();
+    await expect(review).toHaveCount(0);
+  }
+  await ask(page, 'run it');
+  await expect(page.getByText(/no current backtest review to approve/)).toBeVisible();
+  await ask(page, 'INFY');
+  await expect(review).toContainText('Backtest INFY');
+  expect(writes).toEqual([]);
+});
