@@ -59,10 +59,12 @@ const AUTH_COOLDOWN_MS = 60000; // 1 minute cooldown
  * Loads credentials from process.env or fallback to .env / .env.example
  */
 export function getSmartApiCredentials() {
-  let apiKey = process.env.SMARTAPI_API_KEY || '';
-  let clientCode = process.env.SMARTAPI_CLIENT_CODE || '';
-  let password = process.env.SMARTAPI_PASSWORD || '';
-  let totpKey = process.env.SMARTAPI_TOTP_KEY || '';
+  // The original app used SMARTAPI_*; the newer market adapter uses ANGEL_*.
+  // Accept both so a credential stored under either convention is not invisible.
+  let apiKey = process.env.ANGEL_API_KEY || process.env.SMARTAPI_API_KEY || '';
+  let clientCode = process.env.ANGEL_CLIENT_CODE || process.env.SMARTAPI_CLIENT_CODE || '';
+  let password = process.env.ANGEL_PASSWORD || process.env.SMARTAPI_PASSWORD || '';
+  let totpKey = process.env.ANGEL_TOTP_SECRET || process.env.SMARTAPI_TOTP_KEY || '';
 
   const isPlaceholder = (val: string) =>
     !val ||
@@ -86,10 +88,10 @@ export function getSmartApiCredentials() {
             if (match) {
               const key = match[1].trim();
               let val = match[2].trim().replace(/^["']|["']$/g, '');
-              if (key === 'SMARTAPI_API_KEY' && isPlaceholder(apiKey) && !isPlaceholder(val)) apiKey = val;
-              if (key === 'SMARTAPI_CLIENT_CODE' && isPlaceholder(clientCode) && !isPlaceholder(val)) clientCode = val;
-              if (key === 'SMARTAPI_PASSWORD' && isPlaceholder(password) && !isPlaceholder(val)) password = val;
-              if (key === 'SMARTAPI_TOTP_KEY' && isPlaceholder(totpKey) && !isPlaceholder(val)) totpKey = val;
+              if ((key === 'SMARTAPI_API_KEY' || key === 'ANGEL_API_KEY') && isPlaceholder(apiKey) && !isPlaceholder(val)) apiKey = val;
+              if ((key === 'SMARTAPI_CLIENT_CODE' || key === 'ANGEL_CLIENT_CODE') && isPlaceholder(clientCode) && !isPlaceholder(val)) clientCode = val;
+              if ((key === 'SMARTAPI_PASSWORD' || key === 'ANGEL_PASSWORD') && isPlaceholder(password) && !isPlaceholder(val)) password = val;
+              if ((key === 'SMARTAPI_TOTP_KEY' || key === 'ANGEL_TOTP_SECRET') && isPlaceholder(totpKey) && !isPlaceholder(val)) totpKey = val;
             }
           }
         }

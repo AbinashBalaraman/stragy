@@ -14,6 +14,11 @@ async function main() {
   const jobs = new JobManager({ maxQueue: config.MAX_QUEUE, maxMs: config.MAX_JOB_MS, maxRetained: config.MAX_STORED_RUNS });
   const app = await createApp({ config, enableVite: config.NODE_ENV === 'development', jobs, repository });
   const server = app.listen(config.PORT, config.HOST, () => console.log(JSON.stringify({ event: 'server_ready', port: config.PORT, host: config.HOST, dataMode: config.DATA_MODE, persistence: config.STORAGE_MODE, liveTrading: false })));
+  if (config.DATA_MODE === 'real' && config.MARKET_PROVIDER === 'angel') {
+    // Best-effort: the first scan should not pay the 40 MB instrument-master
+    // download. The resolver deduplicates concurrent loads, so health is not blocked.
+    void import('./src/server/data/angelSymbols').then(module => module.warmAngelInstrumentMaster()).catch(() => undefined);
+  }
   let stopping = false;
   const stop = async () => {
     if (stopping) return; stopping = true;

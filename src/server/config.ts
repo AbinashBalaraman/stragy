@@ -13,14 +13,14 @@ const ConfigSchema = z.object({
   HOST: z.string().default('127.0.0.1'),
   PUBLIC_ORIGIN: PublicOriginSchema.optional(),
   DATA_MODE: z.enum(['demo', 'real']).default('demo'),
-  MARKET_PROVIDER: z.enum(['none', 'yahoo']).default('none'),
+  MARKET_PROVIDER: z.enum(['none', 'yahoo', 'angel', 'fyers']).default('none'),
   AI_PROVIDER: z.enum(['none', 'gemini', 'openai', 'openrouter', 'deepseek', 'tokenrouter']).default('none'),
   EXPOSURE_MODE: z.enum(['private', 'demo-public', 'public-research']).default('private'),
   AI_COST_POLICY: z.enum(['free-only', 'operator-approved']).default('free-only'),
   API_ACCESS_TOKEN: z.string().optional(),
   MAX_BODY_BYTES: z.coerce.number().int().min(1024).max(1_048_576).default(262_144),
   MAX_QUEUE: z.coerce.number().int().min(1).max(32).default(8),
-  MAX_JOB_MS: z.coerce.number().int().min(1000).max(120_000).default(30_000),
+  MAX_JOB_MS: z.coerce.number().int().min(1000).max(240_000).default(30_000),
   MAX_STORED_RUNS: z.coerce.number().int().min(1).max(100).default(20),
   STORAGE_MODE: z.enum(['ephemeral', 'local-file']).default('ephemeral'),
   STORAGE_PATH: z.string().optional(),
@@ -33,7 +33,7 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
   if (!parsed.success) throw new Error('Invalid server configuration: ' + parsed.error.issues.map(i => i.path.join('.')).join(', '));
   const config = parsed.data;
   if (config.EXPOSURE_MODE === 'demo-public' && (config.DATA_MODE !== 'demo' || config.AI_PROVIDER !== 'none')) throw new Error('Public demo mode cannot enable real data or external AI.');
-  if (config.EXPOSURE_MODE === 'public-research' && (config.DATA_MODE !== 'real' || config.MARKET_PROVIDER !== 'yahoo')) throw new Error('Public research requires the credential-free Yahoo observed-data adapter.');
+  if (config.EXPOSURE_MODE === 'public-research' && (config.DATA_MODE !== 'real' || !['yahoo', 'angel', 'fyers'].includes(config.MARKET_PROVIDER))) throw new Error('Public research requires a configured observed-data provider (yahoo, angel or fyers).');
   if (config.EXPOSURE_MODE === 'public-research' && config.AI_PROVIDER !== 'none' && config.AI_COST_POLICY !== 'free-only') throw new Error('Public research cannot expose unapproved paid AI usage.');
   if (config.NODE_ENV === 'production' && config.EXPOSURE_MODE === 'private' && !config.API_ACCESS_TOKEN) throw new Error('Private production API requires API_ACCESS_TOKEN or a separately verified authenticated deployment boundary.');
   if (config.STORAGE_MODE === 'local-file' && !config.STORAGE_PATH) throw new Error('Local-file storage requires an explicit persistent STORAGE_PATH.');

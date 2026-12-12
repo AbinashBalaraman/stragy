@@ -67,7 +67,7 @@ async function researchJob<T>(kind: 'backtest' | 'scan' | 'market', body: unknow
   const controller = new AbortController(), key = globalThis.crypto?.randomUUID?.();
   const relay = () => controller.abort(signal?.reason ?? new DOMException('Request cancelled', 'AbortError'));
   if (signal?.aborted) relay(); else signal?.addEventListener('abort', relay, { once: true });
-  const timer = setTimeout(() => controller.abort(new ApiError('Research request deadline exceeded. Results are unavailable; no zero-match conclusion was made.', 'CLIENT_DEADLINE')), kind === 'backtest' ? 45000 : 120000);
+  const timer = setTimeout(() => controller.abort(new ApiError('Research request deadline exceeded. Results are unavailable; no zero-match conclusion was made.', 'CLIENT_DEADLINE')), kind === 'backtest' ? 45000 : 240000);
   let jobId: string | undefined, terminal = false;
   const json = async (route: string, init: RequestInit = {}) => {
     if (controller.signal.aborted) throw cancellation(controller.signal);

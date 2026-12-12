@@ -5,6 +5,12 @@ const pricing=()=>({success:true,data:[{model_name:VERIFIED_FREE_MODEL,quota_typ
 const response=(body:unknown)=>({ok:true,status:200,headers:{get:()=>null},json:async()=>body});
 describe('free-only provider boundary',()=>{
  it('accepts only the exactly verified zero-priced text model',()=>{expect(isZeroPricedModel(pricing(),VERIFIED_FREE_MODEL)).toBe(true);expect(isZeroPricedModel(pricing(),'MiniMax-M3')).toBe(false);const paid=pricing();paid.data[0].model_ratio=0.001;expect(isZeroPricedModel(paid,VERIFIED_FREE_MODEL)).toBe(false);expect(isZeroPricedModel({...pricing(),tiered_pricing:{[VERIFIED_FREE_MODEL]:{price:1}}},VERIFIED_FREE_MODEL)).toBe(false);expect(isZeroPricedModel({},VERIFIED_FREE_MODEL)).toBe(false);});
+ it('replaces a retired TokenRouter free model in free-only mode',()=>{
+  const cfg=resolveAIConfig({AI_PROVIDER:'tokenrouter',TOKENROUTER_API_KEY:'offline-fixture-key',AI_MODEL:'stealth/union-alpha',AI_COST_POLICY:'free-only'});
+  expect(cfg.ready).toBe(true);
+  expect(cfg.model).toBe(VERIFIED_FREE_MODEL);
+  expect(cfg.model).not.toBe('stealth/union-alpha');
+ });
  it('checks public pricing immediately before one completion without sending the key to pricing',async()=>{
   const cfg=resolveAIConfig({AI_PROVIDER:'tokenrouter',TOKENROUTER_API_KEY:'offline-fixture-key',AI_MODEL:VERIFIED_FREE_MODEL,AI_COST_POLICY:'free-only'});
   const fetch=vi.fn().mockResolvedValueOnce(response(pricing())).mockResolvedValueOnce(response({choices:[{message:{content:'fixture answer'}}]}));

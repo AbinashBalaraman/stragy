@@ -1,9 +1,20 @@
 import type { FetchLike } from './provider';
 export const TOKENROUTER_PRICING_URL = 'https://tokenrouter-backend-api.tokenrouter.com/backend-api/api/pricing?sort_type=5';
-export const VERIFIED_FREE_MODEL = 'stealth/union-alpha';
+/**
+ * TokenRouter rotates its free catalog. Pin only models that the public pricing
+ * feed currently marks zero-priced; an unknown model must never be treated as
+ * free. Keep this list short and verify every entry before a request.
+ */
+export const VERIFIED_FREE_MODELS = [
+  'deepseek/deepseek-v4.1-flash-1017-free',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+] as const;
+export const VERIFIED_FREE_MODEL = VERIFIED_FREE_MODELS[0];
+const isPinnedFreeModel = (model: string): boolean => (VERIFIED_FREE_MODELS as readonly string[]).includes(model);
+
 /** Public catalog shape observed on TokenRouter's model pricing page. Unknown pricing fails closed. */
 export function isZeroPricedModel(raw: unknown, model: string): boolean {
-  if (model !== VERIFIED_FREE_MODEL || !raw || typeof raw !== 'object') return false;
+  if (!isPinnedFreeModel(model) || !raw || typeof raw !== 'object') return false;
   const data = raw as Record<string, any>;
   if (data.success !== true || !Array.isArray(data.data)) return false;
   const records = data.data.filter((item: any) => item?.model_name === model);
@@ -17,7 +28,7 @@ export function isZeroPricedModel(raw: unknown, model: string): boolean {
   return true;
 }
 export async function verifyFreeModel(fetcher: FetchLike, model: string, signal: AbortSignal): Promise<boolean> {
-  if (model !== VERIFIED_FREE_MODEL || signal.aborted) return false;
+  if (!isPinnedFreeModel(model) || signal.aborted) return false;
   try {
     const response = await fetcher(TOKENROUTER_PRICING_URL, { method: 'GET', signal, redirect: 'error', headers: { Accept: 'application/json' } });
     if (!response.ok || Number(response.headers?.get?.('content-length')) > 512_000) return false;
