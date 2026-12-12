@@ -19,7 +19,7 @@ services:
       - key: DATA_MODE
         value: real
       - key: MARKET_PROVIDER
-        value: yahoo
+        value: angel
       - key: AI_PROVIDER
         value: none
       - key: AI_COST_POLICY
