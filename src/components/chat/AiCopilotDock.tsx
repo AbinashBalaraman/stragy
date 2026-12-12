@@ -34,12 +34,13 @@ export type CopilotVariant = 'full' | 'dock';
 
 interface Props {
   strategy: StrategyAST;
+  dataMode?: 'real' | 'demo' | 'unknown';
   onApplyVariation?: (strategy: StrategyAST) => boolean | void | Promise<boolean | void>;
   onClose?: () => void;
   onResearchBacktest?: (strategy: StrategyAST, asOf?: string) => Promise<BacktestResponse | null | void>;
   variant?: CopilotVariant;
   symbols?: SymbolMeta[];
-  onOpenDetails?: () => void;
+  onOpenDetails?: (result: BacktestResponse) => void;
   newConversationSignal?: number;
   onCancelResearch?: () => void;
   onSaveStrategy?: (strategy: StrategyAST) => Promise<{ name: string } | void>;
@@ -101,6 +102,7 @@ function isCurrentReviewResult(result: BacktestResponse | null | void | undefine
  */
 export const AiCopilotDock: React.FC<Props> = ({
   strategy,
+  dataMode = 'unknown',
   onApplyVariation,
   onClose,
   onResearchBacktest,
@@ -144,6 +146,7 @@ export const AiCopilotDock: React.FC<Props> = ({
   const endRef = useRef<HTMLDivElement | null>(null);
   const snapshot = JSON.stringify(strategy);
   const full = variant === 'full';
+  const demo = dataMode === 'demo';
   const busy = loading || scanPending || reviewStatus === 'running';
 
   useEffect(() => {
@@ -281,7 +284,7 @@ export const AiCopilotDock: React.FC<Props> = ({
       return {
         strategy: screenPlan.strategy,
         asOf: scanResult?.observationDates?.latest ?? scanResult?.asOf ?? screenPlan.asOf,
-        sourceLabel: 'Read-only screen “' + screenPlan.strategy.name + '” plus your current workspace exits, sizing, execution and costs',
+        sourceLabel: (demo ? 'Generated demo bars · ' : '') + 'Read-only screen “' + screenPlan.strategy.name + '” plus your current workspace exits, sizing, execution and costs',
         assumptions: screenPlan.assumptions,
       };
     }
@@ -343,7 +346,7 @@ export const AiCopilotDock: React.FC<Props> = ({
         id: 'review_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
         strategy: candidate,
         symbol,
-        asOf: asOfOverride ?? base.asOf,
+        asOf: asOfOverride ?? (sourceType === 'screen' ? scanResult?.matches.find(match => match.symbolId === symbol.id)?.lastDate : undefined) ?? base.asOf,
         sourceLabel: base.sourceLabel,
         sourceType,
         assumptions: base.assumptions,
@@ -432,13 +435,16 @@ export const AiCopilotDock: React.FC<Props> = ({
     try {
       const outcome = await onResearchBacktest(review.strategy, review.asOf);
       if (runGeneration.current !== owned) return;
-      if (reviewRef.current?.id !== review.id || !isCurrentReviewResult(outcome, review)) {
+      if (reviewRef.current?.id !== review.id || !isCurrentReviewResult(outcome, review)
+          || (dataMode !== 'unknown' && summarizeRunData(outcome).mode !== dataMode)) {
         setReviewStatus('idle');
         setReviewError('The run did not return a current validated result. Nothing is presented as complete.');
         append('assistant', 'The backtest did not return a current validated result. No headline was shown and nothing was marked complete.');
         return;
       }
       setValidatedResult(outcome);
+      reviewRef.current = null;
+      setReview(null);
       setReviewStatus('complete');
       append('assistant', 'Backtest completed. The headline below comes from the validated run response; open details for trades, costs and provenance.');
     } catch (caught) {
@@ -581,7 +587,15 @@ export const AiCopilotDock: React.FC<Props> = ({
             ...(data.asOf ? { asOf: data.asOf } : {}),
           }, controller.signal);
           if (generation.current !== owned) return;
-          if (scanned.mode !== 'real' || scanned.matches.some(match => match.provenance.mode !== 'real') || /demo/i.test(scanned.dataSource)) {
+          // Only the server-confirmed demo workspace may display generated matches.
+          // A failed symbols request or real-mode outage must never opt a user into demo.
+          const sources = [...Object.keys(scanned.sourceCoverage), ...scanned.matches.map(match => match.provenance.source)];
+          if (demo && (scanned.mode !== 'demo' || scanned.matches.some(match => match.provenance.mode !== 'demo')
+              || sources.some(source => source !== 'DETERMINISTIC_DEMO_V1'))) {
+            throw new Error('This screen did not return the expected demo dataset.');
+          }
+          if (!demo && (scanned.mode !== 'real' || scanned.matches.some(match => match.provenance.mode !== 'real')
+              || [scanned.dataSource, ...sources].some(source => /demo/i.test(source)))) {
             throw new Error('Real current data is unavailable. Demo results were not presented as stock matches.');
           }
           setScanResult(scanned);
@@ -708,6 +722,7 @@ export const AiCopilotDock: React.FC<Props> = ({
           {welcome && (
             <div className="mx-auto max-w-[680px] pt-6 sm:pt-16">
               <p className="text-sm text-neutral-400">Stragy research</p>
+              {demo && <p className="mt-2 text-xs text-amber-200">Demo workspace · generated daily bars and an illustrative stock list, not current market data.</p>}
               <h1 className="mt-3 text-3xl font-medium tracking-[-0.03em] text-neutral-100 sm:text-4xl">What would you like to research?</h1>
               <p className="mt-4 max-w-[560px] text-sm leading-6 text-neutral-400">
                 Describe a goal in your own words. Stragy uses validated screens, drafts and backtests, shows its assumptions, and never places a broker order.
@@ -754,6 +769,7 @@ export const AiCopilotDock: React.FC<Props> = ({
             {screenPlan && (
               <ScreenResultCard
                 plan={screenPlan}
+                demoMode={demo}
                 result={scanResult}
                 pending={scanPending}
                 error={scanError}
@@ -840,7 +856,9 @@ export const AiCopilotDock: React.FC<Props> = ({
               </article>
             )}
 
-            {validatedResult && <BacktestResultCard result={validatedResult} onOpenDetails={onOpenDetails} />}
+            {validatedResult && <BacktestResultCard key={validatedResult.backtestId} result={validatedResult}
+              onOpenDetails={onOpenDetails ? () => onOpenDetails(validatedResult) : undefined}
+              onSaveStrategy={onSaveStrategy} />}
             <div ref={endRef} />
           </div>
         </div>
@@ -851,7 +869,6 @@ export const AiCopilotDock: React.FC<Props> = ({
             {clipboardStatus && <p role="status" className="text-xs text-neutral-400">{clipboardStatus}</p>}
             {saveStatus && <p role="status" className="text-xs text-neutral-400">{saveStatus}</p>}
             {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
-            {scanPending && <p role="status" className="text-xs text-neutral-400">Scanning actual current daily data. Results are pending, not zero.</p>}
             {loading && !scanPending && <p role="status" className="text-xs text-neutral-400">Preparing a response with validated tools…</p>}
             {reviewStatus === 'running' && <p role="status" className="text-xs text-neutral-400">Backtest running on the reviewed assumptions…</p>}
 

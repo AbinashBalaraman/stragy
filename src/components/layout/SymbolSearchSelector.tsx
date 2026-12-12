@@ -70,15 +70,7 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
 
   // Active symbol object
   const currentSymbol = useMemo(() => {
-    return symbols.find(s => s.id === currentSymbolId) || symbols[0] || {
-      id: 1,
-      ticker: 'NIFTY 50',
-      name: 'NIFTY 50 Benchmark Index',
-      exchange: 'NSE',
-      sector: 'Benchmark Index',
-      currentPrice: 24350.25,
-      changePercent: 0.65
-    };
+    return symbols.find(s => s.id === currentSymbolId);
   }, [symbols, currentSymbolId]);
 
   // Keyboard shortcut listener (Cmd+K or Ctrl+K or /)
@@ -243,10 +235,10 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
     setIsOpen(false);
   };
 
-  const isIndex =
+  const isIndex = currentSymbol && (
     currentSymbol.sector?.toLowerCase().includes('index') ||
     currentSymbol.ticker.includes('NIFTY') ||
-    currentSymbol.ticker.includes('SENSEX');
+    currentSymbol.ticker.includes('SENSEX'));
 
   return (
     <div ref={containerRef} className={`relative flex items-center gap-1.5 shrink-0 ${className}`}>
@@ -261,9 +253,9 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
         {/* Ticker & Exchange Badge */}
         <div className="flex items-center gap-1.5 shrink-0">
           <span className="font-extrabold text-xs sm:text-sm text-[#ececed] tracking-tight group-hover:text-[#a8c7fa] transition-colors font-mono">
-            {currentSymbol.ticker}
+            {currentSymbol?.ticker ?? 'Instrument #' + currentSymbolId + ' unavailable'}
           </span>
-          <span
+          {currentSymbol && <span
             className={`text-[8px] sm:text-[9px] uppercase font-mono font-bold px-1.5 py-0.2 rounded border shrink-0 ${
               isIndex
                 ? 'bg-purple-500/10 text-purple-300 border-purple-500/30'
@@ -273,11 +265,11 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
             }`}
           >
             {isIndex ? 'INDEX' : currentSymbol.exchange}
-          </span>
+          </span>}
         </div>
 
         {/* Never show illustrative catalog prices as observed quotes. */}
-        {showReferencePrices && <div className="hidden md:flex items-center gap-1.5 shrink-0">
+        {showReferencePrices && currentSymbol && <div className="hidden md:flex items-center gap-1.5 shrink-0">
           <span className="text-xs font-mono font-semibold text-[#ececed]">
             ₹{currentSymbol.currentPrice.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
           </span>

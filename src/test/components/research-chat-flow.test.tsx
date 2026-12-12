@@ -22,6 +22,42 @@ function send(){fireEvent.change(screen.getByLabelText('Research request'),{targ
 function sendText(value:string){fireEvent.change(screen.getByLabelText('Research request'),{target:{value}});fireEvent.click(screen.getByRole('button',{name:'Send request'}));}
 beforeEach(()=>{dom=new JSDOM('',{url:'https://research.test'});vi.stubGlobal('localStorage',dom.window.localStorage);vi.mocked(requestResearchChat).mockImplementation(input=>researchChat(input,{env:{AI_PROVIDER:'none'}}));});
 afterEach(()=>{cleanup();dom.window.close();vi.clearAllMocks();vi.unstubAllGlobals();});
+it('only displays generated scan data in an explicitly identified demo workspace', async () => {
+  vi.mocked(requestScan).mockResolvedValue({ ...zero(), mode: 'demo', sourceCoverage: { DETERMINISTIC_DEMO_V1: 50 } });
+  render(<AiCopilotDock strategy={validStrategy()} dataMode="demo" />);
+  send();
+  const screenCard = await screen.findByLabelText('Screen results');
+  expect(screenCard.textContent).toContain('generated prices');
+  expect(screen.getByText('Demo data — not observed')).toBeTruthy();
+  expect(screen.queryByText('Observed public data')).toBeNull();
+});
+it('rejects a generated source hidden in real-mode summary coverage', async () => {
+  vi.mocked(requestScan).mockResolvedValue({ ...zero(), sourceCoverage: { DETERMINISTIC_DEMO_V1: 50 } });
+  render(<AiCopilotDock strategy={validStrategy()} dataMode="real" />);
+  send();
+  expect((await screen.findByRole('alert')).textContent).toContain('Demo results were not presented');
+  expect(screen.queryByLabelText('Screen results')).toBeNull();
+});
+it('does not label an unobserved historical request as observed when the provider is throttling', async () => {
+  vi.mocked(requestScan).mockResolvedValue({ ...zero(), asOf: '2024-03-08', succeeded: 0, unavailable: 50, sourceCoverage: {},
+    errors: [{symbolId: 7, code: 'PROVIDER_HTTP', message: 'Public data HTTP 429'}] });
+  render(<AiCopilotDock strategy={validStrategy()} dataMode="real" />);
+  send();
+  expect(await screen.findByText('No observed data available')).toBeTruthy();
+  expect(screen.getByText(/observed through Unavailable/)).toBeTruthy();
+  expect(screen.getByText(/limiting requests .*Try again later/)).toBeTruthy();
+  expect(screen.queryByText('Observed public data')).toBeNull();
+  expect(screen.queryByText(/observed through 2024-03-08/)).toBeNull();
+});
+it('reviews the selected ticker’s actual date rather than a later date for another stock', async () => {
+  vi.mocked(requestScan).mockResolvedValue({ ...matched(), observationDates: {earliest:'2026-10-15', latest:'2026-10-16', staleSymbols:1} });
+  render(<AiCopilotDock strategy={validStrategy()} symbols={[reliantSymbol]} />);
+  send();
+  await screen.findByLabelText('Screen results');
+  sendText('backtest this on RELIANCE');
+  const review = await screen.findByRole('article', {name:'Backtest review'});
+  expect(review.textContent).toContain('Observations through 2026-10-15');
+});
 it('runs an explicit read-only screen and requires a separate reviewed action before any backtest',async()=>{vi.mocked(requestScan).mockResolvedValue(matched());const apply=vi.fn(),run=vi.fn(async(candidate:StrategyAST)=>resultFor(candidate));render(<AiCopilotDock strategy={validStrategy()} symbols={[reliantSymbol]} onApplyVariation={apply} onResearchBacktest={run}/>);send();await screen.findByText('1 matches in successfully evaluated stocks.');expect(requestScan).toHaveBeenCalledTimes(1);expect(apply).not.toHaveBeenCalled();expect(run).not.toHaveBeenCalled();expect(screen.queryByRole('article',{name:'Backtest review'})).toBeNull();fireEvent.click(screen.getByRole('button',{name:'Prepare backtest for RELIANCE'}));expect(await screen.findByRole('article',{name:'Backtest review'})).toBeTruthy();expect(run).not.toHaveBeenCalled();fireEvent.click(screen.getByRole('button',{name:'Use these assumptions and run'}));await waitFor(()=>expect(run).toHaveBeenCalledTimes(1));expect(run.mock.calls[0]?.[0].rules.entry[1]?.lookback?.bars).toBe(20);expect(await screen.findByText(/Backtest completed/)).toBeTruthy();expect(apply).not.toHaveBeenCalled();});
 it('does not present failed or all-unavailable data as zero matches',async()=>{vi.mocked(requestScan).mockRejectedValue(new Error('HTTP 504'));const view=render(<AiCopilotDock strategy={validStrategy()}/>);send();expect((await screen.findByRole('alert')).textContent).toContain('No zero-match conclusion');expect(screen.queryByText('0 matches in successfully evaluated stocks.')).toBeNull();view.unmount();vi.mocked(requestScan).mockResolvedValue({...zero(),succeeded:0,unavailable:50,sourceCoverage:{}});render(<AiCopilotDock strategy={validStrategy()}/>);send();await screen.findByText('No successful data coverage. Matches are unknown, not zero.');expect(screen.queryByText('0 matches in successfully evaluated stocks.')).toBeNull();});
 it('rejects even empty demo scans instead of presenting them as current market answers',async()=>{vi.mocked(requestScan).mockResolvedValue({...zero(),mode:'demo'});render(<AiCopilotDock strategy={validStrategy()}/>);send();expect((await screen.findByRole('alert')).textContent).toContain('Demo results were not presented');expect(screen.queryByLabelText('Screen results')).toBeNull();});

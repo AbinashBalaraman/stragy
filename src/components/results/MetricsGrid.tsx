@@ -1,5 +1,5 @@
 import React from 'react';
-import { formatNumber } from '../../client/format';
+import { formatCurrency, formatNumber } from '../../client/format';
 import {
   TrendingUp,
   ShieldAlert,
@@ -23,7 +23,7 @@ export const MetricsGrid: React.FC<MetricsGridProps> = ({ metrics }) => {
   const metricCards = [
     {
       label: 'Net Strategy PnL',
-      value: `₹${metrics.netPnl.toLocaleString('en-IN')}`,
+      value: formatCurrency(metrics.netPnl),
       sub: formatNumber(metrics.totalReturnPercent, 2, '% Total Return'),
       isPositive: isProfitable,
       icon: DollarSign,
@@ -47,8 +47,8 @@ export const MetricsGrid: React.FC<MetricsGridProps> = ({ metrics }) => {
     },
     {
       label: 'Max Drawdown',
-      value: `${metrics.maxDrawdownPercent}%`,
-      sub: `Peak-to-Trough: -₹${metrics.maxDrawdownAmount.toLocaleString('en-IN')}`,
+      value: formatNumber(metrics.maxDrawdownPercent, 2, '%'),
+      sub: 'Peak-to-Trough: ' + formatCurrency(-metrics.maxDrawdownAmount),
       isPositive: metrics.maxDrawdownPercent < 15,
       icon: ShieldAlert,
       tooltip: 'Largest observed percentage decline from a historical equity peak.'
@@ -106,7 +106,7 @@ export const MetricsGrid: React.FC<MetricsGridProps> = ({ metrics }) => {
 
             <div>
               <div
-                className={`text-lg sm:text-2xl font-extrabold font-mono tracking-tight ${
+                className={`text-lg sm:text-2xl font-extrabold font-mono tracking-tight [overflow-wrap:anywhere] ${
                   card.isPositive ? 'text-[#a8c7fa]' : 'text-[#ececed]'
                 }`}
               >

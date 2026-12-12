@@ -1,11 +1,12 @@
-import React from 'react';
-import type { BacktestResponse } from '../../shared/strategy/types';
+import React, { useState } from 'react';
+import type { BacktestResponse, StrategyAST } from '../../shared/strategy/types';
 import { formatCurrency, formatNumber } from '../../client/format';
 import { summarizeRunData } from './runSummary';
 
 interface Props {
   result: BacktestResponse;
   onOpenDetails?: () => void;
+  onSaveStrategy?: (strategy: StrategyAST) => Promise<{ name: string } | void>;
 }
 
 const metric = (label: string, value: string, hint?: string) => (
@@ -23,7 +24,21 @@ const metricCurrency = (value: number | null | undefined) =>
 
 
 /** Headline backtest output derived only from the validated BacktestResponse. */
-export const BacktestResultCard: React.FC<Props> = ({ result, onOpenDetails }) => {
+export const BacktestResultCard: React.FC<Props> = ({ result, onOpenDetails, onSaveStrategy }) => {
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [saveError, setSaveError] = useState('');
+  const save = async () => {
+    if (!onSaveStrategy || saveState !== 'idle') return;
+    setSaveState('saving');
+    setSaveError('');
+    try {
+      await onSaveStrategy(result.strategy);
+      setSaveState('saved');
+    } catch (error) {
+      setSaveState('idle');
+      setSaveError('Not saved: ' + (error as Error).message);
+    }
+  };
   const data = summarizeRunData(result);
   const metrics = result.metrics;
   const unavailable = metrics.unavailableReasons ?? {};
@@ -44,7 +59,7 @@ export const BacktestResultCard: React.FC<Props> = ({ result, onOpenDetails }) =
       </header>
 
       <p className="text-xs text-neutral-400" data-testid="run-source">
-        Source: {data.source} · Observed through: {data.observedThrough} · Dataset: {data.datasetRange}
+        Source: {data.source} · {demo ? 'Generated through' : unknown ? 'Last bar' : 'Observed through'}: {data.observedThrough} · Dataset: {data.datasetRange}
       </p>
       {(demo || unknown) && (
         <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-400/5 px-3 py-2 text-xs text-amber-100">
@@ -69,11 +84,19 @@ export const BacktestResultCard: React.FC<Props> = ({ result, onOpenDetails }) =
             View details
           </button>
         )}
+        {onSaveStrategy && (
+          <button type="button" onClick={() => void save()} disabled={saveState !== 'idle'}
+            className="rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-neutral-200 hover:bg-white/5 disabled:opacity-60">
+            {saveState === 'saved' ? 'Strategy saved locally' : saveState === 'saving' ? 'Saving…' : 'Save tested strategy'}
+          </button>
+        )}
         <span className="text-[11px] text-neutral-500">
           {result.trades.length} executed trades · {result.bars[0]?.date ?? 'Unavailable'} to {result.bars.at(-1)?.date ?? 'Unavailable'}
         </span>
       </div>
 
+      {saveState === 'saved' && <p role="status" className="text-xs text-neutral-300">Saved in this browser under Saved strategies. Open details to download the run and its dates.</p>}
+      {saveError && <p role="alert" className="text-xs text-red-300">{saveError}</p>}
       {data.warnings.length > 0 && (
         <details className="text-xs text-neutral-400">
           <summary className="cursor-pointer">Data warnings ({data.warnings.length})</summary>

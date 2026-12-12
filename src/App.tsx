@@ -61,7 +61,7 @@ export default function App() {
   useEffect(() => {
     const abort = new AbortController();
     fetch('/api/symbols', { signal: abort.signal }).then(response => {
-      if (!response.ok) throw new Error('Symbol service unavailable');
+      if (!response.ok) throw new Error('Instrument list unavailable. Try reloading later. No substitute symbols were selected.');
       return response.json();
     }).then(data => {
       if (!Array.isArray(data.symbols)) throw new Error('Invalid symbols response');
@@ -129,7 +129,22 @@ export default function App() {
   };
 
   const handleRunBacktest = async () => {
+    if (!symbols.some(symbol => symbol.id === currentSymbolId)) {
+      setRunError('The draft instrument is unavailable. Select an available instrument in the builder or reload the list.');
+      return;
+    }
     try { await runSnapshot(strategy); } catch { /* Visible error is owned above. */ }
+  };
+
+  // Analytics may be showing a chat or retained run, not the builder draft.
+  const rerunDisplayedStrategy = async () => {
+    if (!backtestResult) return handleRunBacktest();
+    const { bars, strategy: displayed, metrics } = backtestResult;
+    const end = bars.at(-1)?.date;
+    if (!end) { setRunError('No evaluation window is available for this run.'); return; }
+    try {
+      await runSnapshot(displayed, true, { start: bars[0].date, end, asOf: end, initialCapital: metrics.initialCapital });
+    } catch { /* Visible error is owned above. */ }
   };
 
   /** Library/template loads intentionally open the advanced builder. */
@@ -219,11 +234,17 @@ export default function App() {
       >
         <AiCopilotDock
           variant="full"
+          dataMode={dataMode}
           strategy={strategy}
           symbols={symbols}
           onApplyVariation={handleApplyVariation}
           onResearchBacktest={handleResearchBacktest}
-          onOpenDetails={() => setActiveView('results')}
+          onOpenDetails={result => {
+            invalidateRun();
+            setBacktestResult(result);
+            setRunDraftSignature(null);
+            setActiveView('results');
+          }}
           onSaveStrategy={saveStrategyToLibrary}
           onCancelResearch={invalidateRun}
           newConversationSignal={newConversationSignal}
@@ -255,7 +276,7 @@ export default function App() {
           <ResultsDashboard
             result={backtestResult}
             comparisonResults={comparisonResults}
-            onReRun={handleRunBacktest}
+            onReRun={rerunDisplayedStrategy}
             onApplyStrategy={handleLoadStrategy}
             onUpdateComparisonList={setComparisonResults}
             onSelectActiveResult={result => {

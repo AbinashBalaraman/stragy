@@ -7,6 +7,7 @@ import { summarizeProviderFailures } from './researchFollowUp';
 
 interface Props {
   plan: ResearchScreenPlan;
+  demoMode?: boolean;
   result: ScanResult | null;
   pending: boolean;
   error: string;
@@ -21,42 +22,45 @@ const methodLabel = (plan: ResearchScreenPlan) => plan.provider.aiGenerated
     ? 'Built-in RSI rule parser (not AI).'
     : 'Local planning (not AI).';
 
-export const ScreenResultCard: React.FC<Props> = ({ plan, result, pending, error, busy, onPrepareBacktest, onCancelScan }) => {
+export const ScreenResultCard: React.FC<Props> = ({ plan, demoMode, result, pending, error, busy, onPrepareBacktest, onCancelScan }) => {
   const observedInMatches = result
     ? result.matches.reduce((latest, match) => match.lastDate > latest ? match.lastDate : latest, '')
     : '';
-  const observationDate = result
-    ? result.observationDates?.latest ?? (observedInMatches || result.asOf || 'Unavailable')
+  const observationDate = result?.succeeded
+    ? result.observationDates?.latest ?? (observedInMatches || 'Unavailable')
     : 'Unavailable';
   const sources = result ? Object.keys(result.sourceCoverage) : [];
-  const source = sources.length ? sources.join(', ') : result?.dataSource ?? 'Unavailable';
+  const source = result?.succeeded && sources.length ? sources.join(', ') : 'Unavailable';
   const failures = result ? summarizeProviderFailures(result.errors) : '';
-  const partial = result ? result.succeeded < result.requested || result.failed > 0 : false;
-  const demo = result?.mode === 'demo';
+  const partial = result && result.succeeded > 0 && (result.succeeded < result.requested || result.failed > 0);
+  const demo = result ? result.mode === 'demo' : demoMode;
+  const throttled = result?.errors.some(item => item.code === 'PROVIDER_HTTP' && /HTTP 429/.test(item.message));
 
   return (
     <article aria-label="Research screen" className="rounded-2xl border border-white/10 bg-[#171719] p-4 sm:p-5 space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-[11px] uppercase tracking-wide text-neutral-500">Read-only screen · Nifty 50</p>
+          <p className="text-[11px] uppercase tracking-wide text-neutral-500">Read-only screen · {demo ? 'Illustrative universe, not official Nifty 50 membership' : 'Nifty 50'}</p>
           <h3 className="mt-1 text-lg font-semibold text-neutral-100">{plan.strategy.name}</h3>
           <p className="mt-1 text-xs text-neutral-400">{methodLabel(plan)}</p>
         </div>
         {pending && <span className="rounded-full border border-sky-400/30 px-2.5 py-1 text-[11px] text-sky-200">Scanning…</span>}
-        {result && !demo && <span className="rounded-full border border-emerald-400/30 px-2.5 py-1 text-[11px] text-emerald-200">Observed public data</span>}
+        {result && !demo && (result.succeeded > 0
+          ? <span className="rounded-full border border-emerald-400/30 px-2.5 py-1 text-[11px] text-emerald-200">Observed public data</span>
+          : <span className="rounded-full border border-amber-400/40 px-2.5 py-1 text-[11px] text-amber-200">No observed data available</span>)}
         {demo && <span className="rounded-full border border-amber-400/40 px-2.5 py-1 text-[11px] text-amber-200">Demo data — not observed</span>}
       </header>
 
       {pending && (
         <div className="flex flex-wrap items-center justify-between gap-3" role="status">
-          <p className="text-sm text-neutral-300">Scanning actual current daily data. Results pending, not zero matches.</p>
+          <p className="text-sm text-neutral-300">{demo ? 'Scanning generated demo bars.' : 'Scanning actual current daily data from a delayed provider.'} Results pending, not zero matches.</p>
           {onCancelScan && <button type="button" onClick={onCancelScan} className="text-xs underline text-neutral-400">Cancel scan</button>}
         </div>
       )}
 
       {error && (
         <div role="alert" className="rounded-lg border border-red-400/30 bg-red-400/5 px-3 py-2 text-xs text-red-200">
-          Screen unavailable: {error}. No zero-match conclusion.
+          Screen unavailable: {error} No zero-match conclusion. Try again later.
         </div>
       )}
 
@@ -72,8 +76,11 @@ export const ScreenResultCard: React.FC<Props> = ({ plan, result, pending, error
               <p className="text-sm text-neutral-300">No successful data coverage. Matches are unknown, not zero.</p>
             )}
             <p className="mt-1 text-xs text-neutral-400">
-              Evaluated {result.succeeded} of {result.requested} requested successfully · {result.unavailable} unavailable · {result.failed} failed · source {source} · observed through {observationDate}
+              Evaluated {result.succeeded} of {result.requested} requested successfully · {result.unavailable} unavailable · {result.failed} failed · source {source} · {demo ? 'generated' : 'observed'} through {observationDate}
             </p>
+            {demo && <p className="mt-2 text-xs text-amber-200">These matches use generated prices, not market observations.</p>}
+            {throttled && <p role="status" className="mt-2 text-sm text-amber-200">The market data provider is limiting requests (HTTP 429). Try again later. No generated bars were substituted.</p>}
+            {!demo && !throttled && !result.succeeded && <p className="mt-2 text-xs text-amber-200">Check the provider errors below or try again later. No generated bars were substituted.</p>}
           </div>
 
           {partial && (
@@ -123,7 +130,7 @@ export const ScreenResultCard: React.FC<Props> = ({ plan, result, pending, error
             <div className="mt-3 space-y-3">
               {plan.assumptions.length > 0 && <ul className="list-disc space-y-1 pl-4">{plan.assumptions.map((assumption, index) => <li key={index}>{assumption}</li>)}</ul>}
               <p>Data source: {source} · Data cutoff: {result.asOf ?? 'not supplied'} · Scan completed: {result.scannedAt}</p>
-              <p>Observation dates: {result.observationDates ? result.observationDates.earliest + ' to ' + result.observationDates.latest + ' (' + result.observationDates.staleSymbols + ' stale)' : 'Unavailable'}</p>
+              <p>{demo ? 'Generated dates' : 'Observation dates'}: {result.succeeded && result.observationDates ? result.observationDates.earliest + ' to ' + result.observationDates.latest + ' (' + result.observationDates.staleSymbols + ' stale)' : 'Unavailable'}</p>
               <p>Source coverage: {JSON.stringify(result.sourceCoverage)}</p>
               {result.scanned !== result.requested && <p>Scanned {result.scanned} of {result.requested} requested instruments.</p>}
               {result.warnings.length > 0 && <ul className="list-disc space-y-1 pl-4">{result.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>}

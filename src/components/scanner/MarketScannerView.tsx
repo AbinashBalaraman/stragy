@@ -153,6 +153,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   };
 
   const coveredTradingDates = availableTradingDates.filter(session => !latestDataCutoff || session.date <= latestDataCutoff).map(session => ({...session, label: session.date, fullLabel: session.date + ' (calendar session; price coverage may be partial)', isLatest: session.date === latestDataCutoff}));
+  const historicalSession = movers && (movers.isHistorical || (selectedDate && selectedDate < latestDataCutoff));
 
   // Active universe metadata
   const baseUniverseConfig = UNIVERSE_LIST.find(u => u.id === selectedUniverse) || UNIVERSE_LIST[0];
@@ -198,7 +199,8 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
       setPriceLabel(priceDataLabel(data));
       setCoverageLabel(data.coverage ? 'Coverage: ' + JSON.stringify(data.coverage) : 'Coverage not reported; current membership, not full exchange coverage');
       if (data.errors.length) setMarketError('Some market data is unavailable for this context. ' + JSON.stringify(data.errors));
-      if (data.movers?.availableTradingSessions?.length) setAvailableTradingDates(data.movers.availableTradingSessions);
+      // Historical movers only include sessions up to the selected cutoff.
+      if (!selectedDate && data.movers?.availableTradingSessions?.length) setAvailableTradingDates(data.movers.availableTradingSessions);
     } catch (e) {
       if (marketOwner.current.owns(ticket, currentContext.current)) setMarketError(e instanceof Error ? e.message : 'Market data unavailable');
     } finally {
@@ -593,12 +595,12 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                     {movers ? `${movers.totalFilteredCount} Assets Evaluated` : 'Evaluation pending or unavailable'}
                   </span>
                   <span className={`text-[10px] px-2 py-0.5 rounded border font-mono flex items-center gap-1 ${
-                    movers?.isHistorical
+                    historicalSession
                       ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300 font-bold'
                       : 'bg-[#151517] border-[rgba(236,236,237,0.08)] text-neutral-300'
                   }`}>
                     <Calendar className="w-2.5 h-2.5 text-cyan-400" />
-                    <span>{movers?.isHistorical ? `Historical Session: ${movers?.formattedDate || movers?.asOfDate}` : `Session: ${movers?.formattedDate || movers?.asOfDate || 'Cutoff unavailable'}`}</span>
+                    <span>{historicalSession ? `Historical Session: ${movers.formattedDate || movers.asOfDate}` : `Session: ${movers?.formattedDate || movers?.asOfDate || 'Cutoff unavailable'}`}</span>
                   </span>
                 </div>
                 <p className="text-[11px] text-neutral-400">{currentUniverseConfig.description}</p>

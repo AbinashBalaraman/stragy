@@ -102,7 +102,7 @@ function MyStrategies({ currentStrategy, onLoadStrategy }: StrategyLibraryViewPr
         const selected = revisions[entry.id] ?? latest.revision;
         return <article key={entry.id} aria-label={latest.strategy.name} className="rounded-xl border border-neutral-800 p-3 space-y-2">
           <h3 className="text-sm font-semibold text-white">{latest.strategy.name}</h3>
-          <label className="text-xs text-neutral-400">Saved revision <select aria-label={'Revision for ' + latest.strategy.name} value={selected} onChange={e => setRevisions(prev => ({ ...prev, [entry.id]: Number(e.target.value) }))} className={controlClass + ' bg-neutral-950 ml-2'}>
+          <label className="block text-xs text-neutral-400">Saved revision <select aria-label={'Revision for ' + latest.strategy.name} value={selected} onChange={e => setRevisions(prev => ({ ...prev, [entry.id]: Number(e.target.value) }))} className={controlClass + ' block mt-1 max-w-full bg-neutral-950'}>
             {entry.revisions.map(rev => <option key={rev.revision} value={rev.revision}>r{rev.revision}: {rev.strategy.name} ({rev.savedAt})</option>)}
           </select></label>
           {renameId === entry.id && <form className="flex gap-2" onSubmit={e => { e.preventDefault(); void commit({ type: 'rename', id: entry.id, name: renameName }, 'Strategy renamed; previous revision retained.'); }}>

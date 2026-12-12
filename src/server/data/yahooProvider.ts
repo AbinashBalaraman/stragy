@@ -12,13 +12,28 @@ export function yahooSymbol(s:SymbolMeta):string {
  if(s.exchange==='NSE'&&/^[A-Z0-9][A-Z0-9&-]{0,24}$/.test(s.ticker))return s.ticker+'.NS';
  throw new MarketDataError('IDENTITY_UNVERIFIED','Unsupported exchange or ticker identity');
 }
+function retryAt(header:string|null):number {
+ const now=Date.now();
+ const when=header && /^\d+$/.test(header) ? now+Number(header)*1000 : Date.parse(header??'');
+ return Number.isFinite(when) && when>now ? when : now+60_000;
+}
+function rateLimited(until:number) {
+ return new MarketDataError('PROVIDER_HTTP','Public data provider rate limited requests (HTTP 429). Try again later.',until);
+}
+function transportFailure(signal:AbortSignal):never {
+ signal.throwIfAborted();
+ throw new MarketDataError('PROVIDER_UNAVAILABLE','The public data provider could not be reached. Try again later.');
+}
 export async function boundedPublicText(url:string,signal:AbortSignal,maxBytes:number,fetcher:typeof fetch=fetch):Promise<{text:string;lastModified?:string}> {
- const response=await fetcher(url,{signal,redirect:'error',headers:{'User-Agent':'Stragy-Public-Research/2.0','Accept':'application/json,text/csv'}});
+ let response:Response;
+ try {response=await fetcher(url,{signal,redirect:'error',headers:{'User-Agent':'Stragy-Public-Research/2.0','Accept':'application/json,text/csv'}});}
+ catch {return transportFailure(signal);}
+ if(response.status===429)throw rateLimited(retryAt(response.headers.get('retry-after')));
  if(!response.ok)throw new MarketDataError('PROVIDER_HTTP','Public data HTTP '+response.status);
  if(Number(response.headers.get('content-length'))>maxBytes)throw new MarketDataError('RESPONSE_TOO_LARGE','Public response exceeds byte limit');
  if(!response.body)throw new MarketDataError('INVALID_RESPONSE','Missing response body');
  const reader=response.body.getReader();const chunks:Uint8Array[]=[];let size=0;
- try{while(true){signal.throwIfAborted();const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>maxBytes)throw new MarketDataError('RESPONSE_TOO_LARGE','Public response exceeds byte limit');chunks.push(part.value);}}catch(e){await reader.cancel().catch(()=>{});throw e;}finally{reader.releaseLock();}
+ try{while(true){signal.throwIfAborted();const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>maxBytes)throw new MarketDataError('RESPONSE_TOO_LARGE','Public response exceeds byte limit');chunks.push(part.value);}}catch(e){await reader.cancel().catch(()=>{});if(e instanceof MarketDataError)throw e;return transportFailure(signal);}finally{reader.releaseLock();}
  return {text:Buffer.concat(chunks).toString('utf8'),lastModified:response.headers.get('last-modified')??undefined};
 }
 const exchangeFormatters=new Map<string,Intl.DateTimeFormat>();
@@ -44,11 +59,23 @@ export function createYahooProvider(fetcher:typeof fetch=fetch,options?:{cacheDi
  const production=process.env.NODE_ENV==='production';
  const directory=options?.cacheDirectory??(production?path.join(process.cwd(),'.cache','observed-yahoo'):undefined);
  const interval=options?.minIntervalMs??(production?1100:0);let nextRequestAt=0;
+ // A throttled scan must not keep requesting each remaining ticker. This
+ // cooldown is per provider instance, not shared across processes or jobs.
+ let limitedUntil=0;
  return {name:'YAHOO_PUBLIC_CHART',async load(id,signal){
   const symbol=yahooSymbol(getSymbolById(id));signal.throwIfAborted();
   if(directory){const cached=await readObservedCache(directory,id,symbol);if(cached){signal.throwIfAborted();return cached;}}
+  if(Date.now()<limitedUntil)throw rateLimited(limitedUntil);
   const slot=Math.max(Date.now(),nextRequestAt);nextRequestAt=slot+interval;await waitForPublicRequest(slot-Date.now(),signal);
-  const response=await boundedPublicText('https://query2.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(symbol)+'?range=2y&interval=1d&includePrePost=false',signal,2_000_000,fetcher);let json:unknown;try{json=JSON.parse(response.text);}catch{throw new MarketDataError('INVALID_RESPONSE','Yahoo response was not JSON');}
+  if(Date.now()<limitedUntil)throw rateLimited(limitedUntil);
+  let response:{text:string};
+  try {
+   response=await boundedPublicText('https://query2.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(symbol)+'?range=2y&interval=1d&includePrePost=false',signal,2_000_000,fetcher);
+  } catch(error) {
+   if(error instanceof MarketDataError && error.retryAt)limitedUntil=Math.max(limitedUntil,error.retryAt);
+   throw error;
+  }
+  let json:unknown;try{json=JSON.parse(response.text);}catch{throw new MarketDataError('INVALID_RESPONSE','Yahoo response was not JSON');}
   const observation={...parseYahooChart(json,symbol),fetchedAt:new Date().toISOString()};if(directory)await writeObservedCache(directory,id,symbol,observation);return observation;
  }};
 }
