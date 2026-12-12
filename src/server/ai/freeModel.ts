@@ -24,7 +24,7 @@ export function isZeroPricedModel(raw: unknown, model: string): boolean {
   for (const field of ['tiered_pricing', 'candidates_pricing', 'video_generation_pricing']) if (data[field]?.[model] !== undefined) return false;
   // Do not approve new billing fields automatically when the public catalog changes.
   const allowed = new Set(['model_ratio', 'model_price', 'completion_ratio']);
-  for (const [name, value] of Object.entries(row)) if (/price|ratio|cost|fee/i.test(name) && !allowed.has(name) && value !== 0) return false;
+  for (const [name, value] of Object.entries(row)) if (/price|ratio|cost|fee/i.test(name) && !allowed.has(name) && value !== 0 && value !== false) return false;
   return true;
 }
 export async function verifyFreeModel(fetcher: FetchLike, model: string, signal: AbortSignal): Promise<boolean> {

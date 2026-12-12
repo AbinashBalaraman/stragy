@@ -11,6 +11,12 @@ describe('free-only provider boundary',()=>{
   expect(cfg.model).toBe(VERIFIED_FREE_MODEL);
   expect(cfg.model).not.toBe('stealth/union-alpha');
  });
+ it('accepts a false completion-ratio flag but rejects a true one',()=>{
+  const safe=pricing(); (safe.data[0] as any).completion_ratio_configured=false;
+  expect(isZeroPricedModel(safe,VERIFIED_FREE_MODEL)).toBe(true);
+  const suspicious=pricing(); (suspicious.data[0] as any).completion_ratio_configured=true;
+  expect(isZeroPricedModel(suspicious,VERIFIED_FREE_MODEL)).toBe(false);
+ });
  it('checks public pricing immediately before one completion without sending the key to pricing',async()=>{
   const cfg=resolveAIConfig({AI_PROVIDER:'tokenrouter',TOKENROUTER_API_KEY:'offline-fixture-key',AI_MODEL:VERIFIED_FREE_MODEL,AI_COST_POLICY:'free-only'});
   const fetch=vi.fn().mockResolvedValueOnce(response(pricing())).mockResolvedValueOnce(response({choices:[{message:{content:'fixture answer'}}]}));
