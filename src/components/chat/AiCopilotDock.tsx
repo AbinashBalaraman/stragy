@@ -1028,7 +1028,10 @@ export const AiCopilotDock: React.FC<Props> = ({
     }
     const marketText=text.replace(/^\/market\s*/i,'');
     const explicit=/^\/market(?:\s|$)/i.test(text);
-    if (blockConditionalJob(marketText) && !review && !edit) {
+    // A stock-level refusal ("backtest my strategy on no TCS") is not a negated
+    // request: let it reach the handler that clarifies the excluded instrument.
+    const earlyIntent = parseBacktestIntent(text);
+    if (blockConditionalJob(marketText) && earlyIntent.kind !== 'workspace' && earlyIntent.kind !== 'backtest' && !review && !edit) {
       append('assistant','No job was started. I won’t run a conditional or negated request.',local,true);
       return;
     }
