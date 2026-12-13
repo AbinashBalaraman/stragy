@@ -37,7 +37,7 @@ export interface CopilotDeps extends AIServiceDeps {
 }
 
 /** Exact, secret-free status. Reports configuration only; it never contacts a provider. */
-export function getAIStatus(env: EnvLike = process.env) {
+export function getAIStatus(env?: EnvLike) {
   const cfg = resolveAIConfig(env);
   const label = (p: string) => (cfg.provider === p ? (cfg.ready ? 'CONFIGURED_UNVERIFIED' : 'NOT_CONFIGURED') : 'NOT_SELECTED');
   return {

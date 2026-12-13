@@ -7,7 +7,7 @@ import { renderRuleInPlainLanguage } from '../../shared/strategy/renderPlainLang
 
 afterEach(cleanup);
 
-it('keeps all five research views directly available and labels the data source', () => {
+it('keeps every research view and settings directly available and labels the data source', () => {
   const navigate = vi.fn(), newChat = vi.fn();
   render(<AppShell activeView="builder" onNavigate={navigate} onNewChat={newChat} dataMode="demo">
     <h1>Strategy Builder</h1>
@@ -16,10 +16,10 @@ it('keeps all five research views directly available and labels the data source'
   const quick = within(screen.getByRole('navigation', { name: 'Quick navigation' }));
   expect(primary.getByRole('button', { name: 'Strategy builder' }).getAttribute('aria-current')).toBe('page');
   expect(quick.getByRole('button', { name: 'Build' }).getAttribute('aria-current')).toBe('page');
-  for (const label of ['Conversation', 'Market scanner', 'Strategy builder', 'Backtest analytics', 'Saved strategies']) {
+  for (const label of ['Conversation', 'Market scanner', 'Strategy builder', 'Backtest analytics', 'Saved strategies', 'Settings']) {
     fireEvent.click(primary.getByRole('button', { name: label }));
   }
-  expect(navigate.mock.calls.flat()).toEqual(['chat', 'scanner', 'builder', 'results', 'library']);
+  expect(navigate.mock.calls.flat()).toEqual(['chat', 'scanner', 'builder', 'results', 'library', 'settings']);
   expect(newChat).not.toHaveBeenCalled();
   expect(screen.getByText(/Generated prices and an illustrative stock list/)).toBeTruthy();
   fireEvent.click(quick.getByRole('button', { name: 'Chat' }));
@@ -38,7 +38,7 @@ it('traps focus in the phone drawer and restores focus and scrolling after Escap
   expect(document.activeElement).toBe(first);
   expect(document.body.style.overflow).toBe('hidden');
   fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
-  const last = dialog.getByRole('button', { name: 'Saved strategies' });
+  const last = dialog.getByRole('button', { name: 'Settings' });
   expect(document.activeElement).toBe(last);
   fireEvent.keyDown(last, { key: 'Tab' });
   expect(document.activeElement).toBe(first);

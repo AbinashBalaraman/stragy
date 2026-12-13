@@ -20,6 +20,7 @@ import { StrategyBuilder } from './components/strategy/StrategyBuilder';
 import { ResultsDashboard } from './components/results/ResultsDashboard';
 import { MarketScannerView } from './components/scanner/MarketScannerView';
 import { StrategyLibraryView } from './components/library/StrategyLibraryView';
+import { SettingsView } from './components/settings/SettingsView';
 
 
 type RunSource = 'Builder' | 'Scanner' | 'Rerun' | 'Chat';
@@ -420,6 +421,11 @@ export default function App() {
       {activeTab === 'library' && (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <StrategyLibraryView onLoadStrategy={handleLoadStrategy} currentStrategy={strategy} />
+        </div>
+      )}
+      {activeTab === 'settings' && (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <SettingsView />
         </div>
       )}
     </AppShell>

@@ -16,6 +16,7 @@ import { MARKET_TOOL_NAMES, marketToolDefinitions, type MarketToolName } from '.
 import { CONTEXT_TOOL, contextToolRequest, isContextCall } from './contextTool';
 import { openRouterConsent } from './consent';
 import { OPENROUTER_MUSE_FREE, verifyOpenRouterFree } from './openRouterFree';
+import { runtimeSettings } from './runtimeSettings';
 import { verifyFreeModel, VERIFIED_FREE_MODEL, VERIFIED_FREE_MODELS } from './freeModel';
 export type AIProviderName = 'none' | 'gemini' | 'openai' | 'openrouter' | 'deepseek' | 'tokenrouter';
 export const AI_PROVIDERS: readonly AIProviderName[] = ['none', 'gemini', 'openai', 'openrouter', 'deepseek', 'tokenrouter'];
@@ -46,7 +47,7 @@ interface ProviderSpec {
   url: (model: string) => string;
 }
 
-const PROVIDER_SPECS: Record<Exclude<AIProviderName, 'none'>, ProviderSpec> = {
+export const PROVIDER_SPECS: Record<Exclude<AIProviderName, 'none'>, ProviderSpec> = {
   tokenrouter: {
     keyEnv: 'TOKENROUTER_API_KEY', host: 'api.tokenrouter.com', defaultModel: null,
     modelPattern: /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}$/,
@@ -106,11 +107,27 @@ function clampInt(raw: string | undefined, def: number, min: number, max: number
   return Math.min(max, Math.max(min, Math.trunc(n)));
 }
 
-export function resolveAIConfig(env: EnvLike = process.env): AIRuntimeConfig {
-  const rawProvider = (env.AI_PROVIDER ?? 'none').trim().toLowerCase() || 'none';
-  const timeoutMs = clampInt(env.AI_TIMEOUT_MS, AI_LIMITS.defaultTimeoutMs, AI_LIMITS.minTimeoutMs, AI_LIMITS.maxTimeoutMs);
-  const maxOutputTokens = clampInt(env.AI_MAX_OUTPUT_TOKENS, AI_LIMITS.defaultOutputTokens, AI_LIMITS.minOutputTokens, AI_LIMITS.maxOutputTokens);
-  const requestsPerHour = clampInt(env.AI_MAX_REQUESTS_PER_HOUR, AI_LIMITS.defaultRequestsPerHour, 1, AI_LIMITS.maxRequestsPerHour);
+export function resolveAIConfig(env?: EnvLike): AIRuntimeConfig {
+  // Settings saved in the app win over the deployed environment, but only for
+  // the live process environment: an explicitly passed env (tests, fixtures)
+  // stays authoritative for itself.
+  const base: EnvLike = env ?? process.env;
+  const override = env === undefined ? runtimeSettings.current : null;
+  let applied: EnvLike = base;
+  if (override) {
+    applied = { ...base, AI_PROVIDER: override.provider, AI_MODEL: override.model ?? base.AI_MODEL };
+    const spec = override.provider in PROVIDER_SPECS
+      ? PROVIDER_SPECS[override.provider as Exclude<AIProviderName, 'none'>]
+      : null;
+    if (spec) {
+      const saved = override.keys[override.provider];
+      if (saved) applied = { ...applied, [spec.keyEnv]: saved };
+    }
+  }
+  const rawProvider = (applied.AI_PROVIDER ?? 'none').trim().toLowerCase() || 'none';
+  const timeoutMs = clampInt(applied.AI_TIMEOUT_MS, AI_LIMITS.defaultTimeoutMs, AI_LIMITS.minTimeoutMs, AI_LIMITS.maxTimeoutMs);
+  const maxOutputTokens = clampInt(applied.AI_MAX_OUTPUT_TOKENS, AI_LIMITS.defaultOutputTokens, AI_LIMITS.minOutputTokens, AI_LIMITS.maxOutputTokens);
+  const requestsPerHour = clampInt(applied.AI_MAX_REQUESTS_PER_HOUR, AI_LIMITS.defaultRequestsPerHour, 1, AI_LIMITS.maxRequestsPerHour);
 
   const build = (provider: AIProviderName, model: string | null, state: AIConfigState, key?: string, host: string | null = null): AIRuntimeConfig => {
     const cfg: AIRuntimeConfig = {
@@ -119,7 +136,7 @@ export function resolveAIConfig(env: EnvLike = process.env): AIRuntimeConfig {
       keyPresent: Boolean(key),
       endpointHost: host,
       timeoutMs, maxOutputTokens, requestsPerHour,
-      costPolicy: env.AI_COST_POLICY === 'free-only' ? 'free-only' : 'operator-approved',
+      costPolicy: applied.AI_COST_POLICY === 'free-only' ? 'free-only' : 'operator-approved',
     };
     if (key && state === 'ready') Object.defineProperty(cfg, 'apiKey', { value: key, enumerable: false });
     return cfg;
@@ -133,13 +150,13 @@ export function resolveAIConfig(env: EnvLike = process.env): AIRuntimeConfig {
   const provider = rawProvider as Exclude<AIProviderName, 'none'>;
   const spec = PROVIDER_SPECS[provider];
   // Only this provider's own key is consulted. Other providers' keys are never read.
-  const key = (env[spec.keyEnv] ?? '').trim();
-  if (provider === 'tokenrouter' && env.TOKENROUTER_BASE_URL && env.TOKENROUTER_BASE_URL.replace(/\/$/, '') !== 'https://api.tokenrouter.com/v1') return build(provider, null, 'invalid_provider');
-  let requestedModel = (env.AI_MODEL ?? (provider === 'tokenrouter' ? env.TOKENROUTER_MODEL : '') ?? '').trim();
+  const key = (applied[spec.keyEnv] ?? '').trim();
+  if (provider === 'tokenrouter' && applied.TOKENROUTER_BASE_URL && applied.TOKENROUTER_BASE_URL.replace(/\/$/, '') !== 'https://api.tokenrouter.com/v1') return build(provider, null, 'invalid_provider');
+  let requestedModel = (applied.AI_MODEL ?? (provider === 'tokenrouter' ? applied.TOKENROUTER_MODEL : '') ?? '').trim();
   // TokenRouter retires free models. In free-only mode, do not keep failing
   // every request because Render still has an old AI_MODEL; select the current
   // pinned zero-priced model instead. Operator-approved mode keeps the choice.
-  if (provider === 'tokenrouter' && env.AI_COST_POLICY === 'free-only' && requestedModel && !(VERIFIED_FREE_MODELS as readonly string[]).includes(requestedModel)) {
+  if (provider === 'tokenrouter' && applied.AI_COST_POLICY === 'free-only' && requestedModel && !(VERIFIED_FREE_MODELS as readonly string[]).includes(requestedModel)) {
     requestedModel = VERIFIED_FREE_MODEL;
   }
   const model = requestedModel || spec.defaultModel;

@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight, BookMarked, ChartNoAxesCombined, Check, CloudOff, Database,
-  FlaskConical, Menu, MessagesSquare, PanelLeft, Plus, ScanLine, SlidersHorizontal, X,
+  FlaskConical, Menu, MessagesSquare, PanelLeft, Plus, ScanLine, Settings, SlidersHorizontal, X,
 } from 'lucide-react';
 
-export type AppView = 'chat' | 'builder' | 'results' | 'scanner' | 'library';
+export type AppView = 'chat' | 'builder' | 'results' | 'scanner' | 'library' | 'settings';
 
 interface Props {
   activeView: AppView;
@@ -21,6 +21,7 @@ const destinations = [
   { view: 'builder', name: 'Strategy builder', short: 'Build', icon: SlidersHorizontal },
   { view: 'results', name: 'Backtest analytics', short: 'Results', icon: ChartNoAxesCombined },
   { view: 'library', name: 'Saved strategies', short: 'Saved', icon: BookMarked },
+  { view: 'settings', name: 'Settings', short: 'Settings', icon: Settings },
 ] as const;
 
 const sources = {

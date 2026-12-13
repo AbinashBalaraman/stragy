@@ -20,6 +20,9 @@ import { PATTERN_LIBRARY } from './ai/patterns';
 import { openRouterConsent } from './ai/consent';
 import { localMarketEnabled, runMarketCommand } from './ai/marketCommand';
 import { isOpenRouterFreePin } from './ai/openRouterFree';
+import { PROVIDER_SPECS, type AIProviderName } from './ai/provider';
+import { runtimeSettings } from './ai/runtimeSettings';
+import { AISettingsError, AISettingsStore } from './ai/settingsStore';
 import { createProposal, getAIStatus, handleAIChat, parseStrategyPrompt, applyStrategyEdit, optimizeStrategyForProfitability } from './ai/copilot';
 import { ResearchRepository, StorageError } from './storage/repository';
 import { JobError, type ResearchPayload } from './jobs/manager';
@@ -40,7 +43,7 @@ const BacktestRequest = z.object({ strategy: z.unknown(), requireDemo: z.literal
 const ScanRequest = z.object({ universe: z.string().max(40).default('NIFTY_50'), strategyJson: z.unknown().optional(), strategy: z.unknown().optional(), limit: z.number().int().min(1).max(100).default(35), date: DateSchema, asOf: DateSchema });
 export interface JobView { id: string; status: string; kind?: string; result?: unknown; error?: unknown; }
 export interface AppJobService { enqueue: (payload: ResearchPayload, key?: string) => JobView; get: (id: string) => JobView | undefined; cancel: (id: string) => unknown; shutdown?: () => Promise<void>; }
-export interface AppDependencies { fixtureLab?: import('./data/fixtureLab').FixtureLab; config?: RuntimeConfig; enableVite?: boolean; jobs?: AppJobService; repository?: ResearchRepository; }
+export interface AppDependencies { fixtureLab?: import('./data/fixtureLab').FixtureLab; config?: RuntimeConfig; enableVite?: boolean; jobs?: AppJobService; repository?: ResearchRepository; aiSettings?: AISettingsStore; }
 function parse<T>(schema: z.ZodType<T>, input: unknown): T { const r = schema.safeParse(input); if (!r.success) throw new ApiFailure(422, 'VALIDATION_FAILED', 'Input validation failed', r.error.issues.map(i => ({ path: i.path.join('.'), message: i.message }))); return r.data; }
 function executable(raw: unknown): StrategyAST { const r = validateStrategy(raw); if (!r.success || !r.data) throw new ApiFailure(422, 'INVALID_STRATEGY', 'Strategy is invalid or unsupported', r.errors); return r.data; }
 function tokenMatches(actual: string, expected: string): boolean { const a = Buffer.from(actual), b = Buffer.from(expected); return a.length === b.length && timingSafeEqual(a, b); }
@@ -58,6 +61,11 @@ export async function createApp(deps: AppDependencies = {}) {
   app.set('trust proxy', trustedProxy ? 1 : false);
   
   const repository = deps.repository ?? await ResearchRepository.open({ maxRuns: config.MAX_STORED_RUNS });
+  // Provider and model chosen in the app outlive a request; keys stay in memory.
+  const aiSettings = deps.aiSettings ?? await AISettingsStore.open(
+    config.STORAGE_MODE === 'local-file' && config.STORAGE_PATH
+      ? path.join(path.dirname(config.STORAGE_PATH), 'ai-settings.json')
+      : undefined);
   const clients = new Map<string, { time: number; count: number }>();
   app.use((req, res, next) => {
     res.locals.requestId = randomUUID(); res.setHeader('X-Request-ID', res.locals.requestId);
@@ -87,20 +95,44 @@ export async function createApp(deps: AppDependencies = {}) {
     if (clients.size > 1024) clients.delete(clients.keys().next().value!);
     next();
   });
-  const gate = config.AI_PROVIDER === 'openrouter' && config.AI_COST_POLICY === 'free-only';
+  // Resolved per request: the operator can change provider and model from the
+  // settings screen without a redeploy, so the gate follows the live config.
   const accessToken = process.env.STRAGY_AI_ACCESS_TOKEN ?? '';
-  const privateChatAvailable = gate && /^[A-Za-z0-9_-]{32,128}$/.test(accessToken)
-    && !accessToken.startsWith('sk-') && accessToken !== process.env.OPENROUTER_API_KEY
-    && isOpenRouterFreePin(process.env.AI_MODEL) && getAIStatus().externalAiEnabled;
+  // Read the selection without consulting the request's consent scope: inside a
+  // 'locked' scope the resolver reports no provider, which would make the gate
+  // mask itself and silently skip the unlock path.
+  const aiSelection = () => {
+    const override = runtimeSettings.current;
+    const provider = (override?.provider ?? process.env.AI_PROVIDER ?? 'none').trim().toLowerCase() || 'none';
+    const model = ((override?.model ?? process.env.AI_MODEL) ?? '').trim() || null;
+    const policy = (process.env.AI_COST_POLICY ?? '') === 'free-only' ? 'free-only' as const : 'operator-approved' as const;
+    const spec = provider in PROVIDER_SPECS ? PROVIDER_SPECS[provider as Exclude<AIProviderName, 'none'>] : null;
+    const key = (override?.keys[provider] ?? (spec ? process.env[spec.keyEnv] : '') ?? '').trim();
+    const modelUsable = Boolean(model && spec && spec.modelPattern.test(model));
+    return { provider, model, policy, keyPresent: Boolean(key), ready: Boolean(spec) && Boolean(key) && modelUsable };
+  };
+  const aiGate = () => { const selection = aiSelection(); return selection.provider === 'openrouter' && selection.policy === 'free-only'; };
+  const privateChatReady = () => {
+    const selection = aiSelection();
+    return aiGate() && /^[A-Za-z0-9_-]{32,128}$/.test(accessToken)
+      && !accessToken.startsWith('sk-') && accessToken !== process.env.OPENROUTER_API_KEY
+      && isOpenRouterFreePin(selection.model) && selection.ready;
+  };
   app.use('/api', (req, _res, next) => {
+    // Settings changes are authorised by the operator passphrase on the route
+    // itself. They must still work after switching away from OpenRouter, when
+    // the private-AI gate no longer applies.
+    // Read-only status and settings never call a model, so they report the live
+    // configuration instead of being masked as locked.
+    if (req.path === '/v2/ai/settings' || req.path === '/v2/capabilities' || req.path === '/ai/status') return next();
     // Reject stale consent before parsing or dispatching, including older tabs
     // which sent the private headers without an explicit provider marker.
     const expected = req.get('X-Stragy-AI-Provider');
     const marked = expected !== undefined || req.get('X-Stragy-AI-Access') !== undefined || req.get('X-Stragy-AI-Consent') !== undefined;
-    if (marked && (!gate || (expected !== undefined && expected !== 'openrouter'))) {
+    if (marked && (!aiGate() || (expected !== undefined && expected !== 'openrouter'))) {
       return next(new ApiFailure(409, 'AI_PROVIDER_CHANGED', 'Private AI configuration changed. Reload before sending a new request. Nothing was forwarded.'));
     }
-    if (gate) return openRouterConsent.run(privateChatAvailable ? 'locked' : 'disabled', next);
+    if (aiGate()) return openRouterConsent.run(privateChatReady() ? 'locked' : 'disabled', next);
     next();
   });
   app.use(express.json({ limit: config.MAX_BODY_BYTES }));
@@ -170,7 +202,22 @@ export async function createApp(deps: AppDependencies = {}) {
   async function scanPayload(body:unknown) { const p=parse(ScanRequest,body);return {kind:'scan' as const,strategy:executable(p.strategy??p.strategyJson??STRATEGY_TEMPLATES[0].strategy),universe:checkedUniverse(p.universe),asOf:p.asOf??p.date,mode:config.DATA_MODE,limit:p.limit}; }
   const scan = wrap(async(req,res)=>{const payload=await scanPayload(req.body);const result=deps.jobs?await waitResult(deps.jobs.enqueue(payload,req.get('Idempotency-Key')).id):config.NODE_ENV==='test'?await scanUniverseAsync(payload.strategy,payload.universe,{asOf:payload.asOf,mode:payload.mode,limit:payload.limit}):undefined;if(!result)throw new ApiFailure(503,'JOB_RUNNER_UNAVAILABLE','Bounded scan worker required.');res.json({success:true,...result as object});});app.post('/api/scan',scan);app.post('/api/market/scan',scan);
   app.post('/api/v2/scans',wrap(async(req,res)=>{if(!deps.jobs)throw new ApiFailure(503,'JOB_RUNNER_UNAVAILABLE','Scan worker unavailable.');const job=deps.jobs.enqueue(await scanPayload(req.body),req.get('Idempotency-Key'));res.status(202).json({schemaVersion:2,jobId:job.id,status:job.status});}));
-  app.get('/api/ai/status', (_req, res) => res.json({ success: true, ...getAIStatus(), privateChatAvailable, localToolsAvailable:localMarketEnabled(config, _req), ...(simulationEnabled(config)&&localMarketEnabled(config,_req)?{chartSimulationAvailable:true,chartHistoryAvailable:historyConfigured(),chartCalendarAvailable:process.env.STRAGY_SIMULATION_CALENDAR==='1'&&process.env.STRAGY_SIMULATION_SESSIONS==='1',chartSessionAvailable:process.env.STRAGY_SIMULATION_SESSIONS==='1',chartEventsAvailable:process.env.STRAGY_SIMULATION_EVENTS==='1'}:{}) }));
+  // AI settings: read is public (it never contains a key), writes need the operator passphrase.
+  const requireOperator = (req: Request) => {
+    if (!accessToken) throw new ApiFailure(403, 'SETTINGS_LOCKED', 'Set STRAGY_AI_ACCESS_TOKEN on the server before changing AI settings from the app. Nothing was changed.');
+    if (!tokenMatches(req.get('X-Stragy-AI-Access') ?? '', accessToken)) throw new ApiFailure(403, 'AI_LOCKED', 'Stragy passphrase required to change AI settings. Nothing was changed.');
+  };
+  app.get('/api/v2/ai/settings', (_req, res) => { res.json(aiSettings.snapshot()); });
+  app.put('/api/v2/ai/settings', wrap(async (req, res) => {
+    requireOperator(req);
+    try { res.json(await aiSettings.save(req.body ?? {})); }
+    catch (error) {
+      if (error instanceof AISettingsError) throw new ApiFailure(error.status, error.code, error.message);
+      throw error;
+    }
+  }));
+  app.delete('/api/v2/ai/settings', wrap(async (req, res) => { requireOperator(req); res.json(await aiSettings.reset()); }));
+  app.get('/api/ai/status', (_req, res) => res.json({ success: true, ...getAIStatus(), privateChatAvailable: privateChatReady(), localToolsAvailable:localMarketEnabled(config, _req), ...(simulationEnabled(config)&&localMarketEnabled(config,_req)?{chartSimulationAvailable:true,chartHistoryAvailable:historyConfigured(),chartCalendarAvailable:process.env.STRAGY_SIMULATION_CALENDAR==='1'&&process.env.STRAGY_SIMULATION_SESSIONS==='1',chartSessionAvailable:process.env.STRAGY_SIMULATION_SESSIONS==='1',chartEventsAvailable:process.env.STRAGY_SIMULATION_EVENTS==='1'}:{}) }));
   const promptInput = z.object({ prompt: z.string().min(1).max(4000), symbolId: IdSchema.optional() });
   app.post('/api/ai/parse-strategy', wrap(async (req, res) => { const p = parse(promptInput, req.body); res.json({ success: true, ...await parseStrategyPrompt(p.prompt, p.symbolId ?? 1) }); }));
   app.post('/api/ai/chat', wrap(async (req, res) => { const p = parse(z.object({ message: z.string().min(1).max(4000), history: z.array(z.unknown()).max(24).default([]), currentStrategy: z.unknown().optional() }), req.body); if (p.currentStrategy) executable(p.currentStrategy); res.json({ success: true, ...await handleAIChat(p as Parameters<typeof handleAIChat>[0]) }); }));
@@ -252,7 +299,7 @@ export async function createApp(deps: AppDependencies = {}) {
     const key = parse(z.uuid(), req.get('Idempotency-Key'));
     const input = parse(z.strictObject({request:z.string().trim().min(1).max(4000), trusted:z.boolean().default(false)}), req.body);
     const planning = req.get('X-Stragy-AI-Consent') === 'yes';
-    if (planning && (!gate || !privateChatAvailable || req.get('X-Stragy-AI-Provider') !== 'openrouter'
+    if (planning && (!aiGate() || !privateChatReady() || req.get('X-Stragy-AI-Provider') !== 'openrouter'
       || !tokenMatches(req.get('X-Stragy-AI-Access') ?? '', accessToken))) {
       throw new ApiFailure(403, 'AI_LOCKED', 'Unlock private AI or choose a direct tool.');
     }
@@ -265,9 +312,9 @@ export async function createApp(deps: AppDependencies = {}) {
     res.json(await runMarketCommand({...input,fixtureLab:deps.fixtureLab,allowPlanning:planning,key,jobs:deps.jobs,signal:controller.signal}));
   }));
   app.post('/api/v2/research-chat', wrap(async (req, res) => {
-    if (!gate || req.get('X-Stragy-AI-Consent') !== 'yes') return res.json(await researchChat(req.body));
+    if (!aiGate() || req.get('X-Stragy-AI-Consent') !== 'yes') return res.json(await researchChat(req.body));
     const supplied = req.get('X-Stragy-AI-Access') ?? '';
-    if (!privateChatAvailable || !tokenMatches(supplied, accessToken)) {
+    if (!privateChatReady() || !tokenMatches(supplied, accessToken)) {
       throw new ApiFailure(403, 'AI_LOCKED', 'Private AI is locked. Check your Stragy passphrase or turn off private AI.');
     }
     return res.json(await openRouterConsent.run('allowed', () => researchChat(req.body)));

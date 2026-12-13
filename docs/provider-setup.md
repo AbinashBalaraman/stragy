@@ -115,3 +115,41 @@ Set `AI_MODEL` explicitly if you want a different zero-priced model. Paid models
 require `AI_COST_POLICY=operator-approved`; public-research mode rejects that
 combination. The AI is optional: the local keyword parser and all market tools
 work with `AI_PROVIDER=none`.
+
+## Choosing the provider and model in the app
+
+The **Settings** tab (left navigation, under Saved strategies) changes the AI
+provider and model without a redeploy. It reads `/api/v2/ai/settings` and writes
+through the same route.
+
+Two rules keep it safe:
+
+- **Writes need the operator passphrase.** Set `STRAGY_AI_ACCESS_TOKEN` on the
+  server and paste the same value into the Settings screen. Without it the route
+  refuses every write, including from the screen itself, and the read-only view
+  still works.
+- **Keys entered on the screen stay in memory.** They are never written to disk,
+  because a key on disk ends up in a backup, a support bundle and a crash dump.
+  The screen reports whether a key came from the environment or from the screen,
+  never the value. Set the key as an environment variable when it must survive a
+  restart.
+
+What is persisted depends on storage:
+
+| `STORAGE_MODE` | Provider and model | Keys |
+|---|---|---|
+| `ephemeral` (Render default) | memory — resets on restart | memory |
+| `local-file` | `ai-settings.json` beside `STORAGE_PATH` | memory |
+
+With `AI_COST_POLICY=free-only` and provider `openrouter`, only the pinned free
+models are accepted (`OPENROUTER_FREE_PINS` in `src/server/ai/openRouterFree.ts`):
+
+- `google/gemma-4-31b-it:free` — vision, default pin
+- `google/gemma-4-26b-a4b-it:free` — vision
+- `nvidia/nemotron-3.5-super-vl:free` — vision, 1M context
+- `liquid/lfm-3-1.7b:free` — no images
+- `meta/muse-ember-1.1:free` — vision, pinned revision
+
+`GET /api/v2/capabilities` reports the effective provider, model and the approved
+list, so a deploy can be checked without opening the screen.
+
