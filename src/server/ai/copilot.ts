@@ -12,6 +12,7 @@ import { ScreenContextSchema, type ScreenContext } from '../../shared/contracts/
 import { ALL_SYMBOLS } from '../data/symbols';
 import type { StrategyAST } from '../../shared/strategy/types';
 import { AI_LIMITS, callProvider, resolveAIConfig, type EnvLike } from './provider';
+import { OPENROUTER_FREE_PINS } from './openRouterFree';
 import { INPUT_LIMITS, boundHistory, diffStrategies, sanitizeText, strictValidateStrategy } from './validation';
 import { LOCAL_LABEL, localEditStrategy } from './heuristics';
 import { StrategyValidationError, runOptimizationSweep, type BacktestFn } from './optimizer';
@@ -53,6 +54,8 @@ export function getAIStatus(env: EnvLike = process.env) {
     geminiStatus: label('gemini'),
     openaiStatus: label('openai'),
     openrouterStatus: label('openrouter'),
+    /** Approved OpenRouter free pins. Operator selects one; none are applied automatically. */
+    openRouterFreeModels: OPENROUTER_FREE_PINS.map(pin => ({ id: pin.id, label: pin.label, vision: pin.vision })),
     deepseekStatus: label('deepseek'),
     tokenrouterStatus: label('tokenrouter'),
     costPolicy: cfg.costPolicy,

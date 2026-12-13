@@ -1,22 +1,73 @@
 import type { FetchLike } from './provider';
 
+/**
+ * Approved OpenRouter free variants.
+ *
+ * Explicit operator selection only: a model must be listed here, and its live
+ * catalog record must still prove zero price before any prompt is sent. These
+ * are alternatives, never fallbacks.
+ *
+ * Every pin below was accepted by the same catalog gate
+ * (matchesFreeCatalog) against the live catalog when it was added: pricing of
+ * exactly prompt 0 / completion 0, no expiry, the chat-completions endpoint,
+ * and the parameters the copilot needs (tools, response_format, temperature,
+ * max_tokens).
+ */
+export interface OpenRouterFreePin {
+  /** Catalog id, exactly as OpenRouter publishes it. */
+  id: string;
+  /** Short name for docs and operator messages. */
+  label: string;
+  /** True when the model accepts images, so chart review can use it. */
+  vision: boolean;
+  /**
+   * When a vendor pins a specific revision, require it. Used where a different
+   * revision would silently change behavior (Muse defaults to max reasoning).
+   */
+  canonicalSlug?: string;
+  /** Require an explicit minimal reasoning effort to be available. */
+  minimalReasoning?: boolean;
+}
+
+export const OPENROUTER_FREE_PINS: readonly OpenRouterFreePin[] = [
+  { id: 'google/gemma-4-31b-it:free', label: 'Gemma 4 31B', vision: true },
+  { id: 'google/gemma-4-26b-a4b-it:free', label: 'Gemma 4 26B A4B', vision: true },
+  { id: 'nvidia/nemotron-3.5-super-vl:free', label: 'Nemotron 3.5 Super VL', vision: true },
+  { id: 'liquid/lfm-3-1.7b:free', label: 'LFM 3 1.7B', vision: false },
+  {
+    id: 'meta/muse-ember-1.1:free',
+    label: 'Muse Ember 1.1',
+    vision: true,
+    canonicalSlug: 'meta/muse-ember-1.1-20261208',
+    minimalReasoning: true,
+  },
+];
+
 export const OPENROUTER_FREE_MODEL = 'google/gemma-4-31b-it:free';
-// Explicit operator selection only. These are alternatives, never fallbacks.
 export const OPENROUTER_MUSE_FREE = 'meta/muse-ember-1.1:free';
-export const isOpenRouterFreePin = (model: unknown): boolean =>
-  model === OPENROUTER_FREE_MODEL || model === OPENROUTER_MUSE_FREE;
 export const OPENROUTER_CATALOG = 'https://openrouter.ai/api/v1/models';
 const MAX_BYTES = 2 * 1024 * 1024;
 
+export function openRouterFreePin(model: unknown): OpenRouterFreePin | undefined {
+  return typeof model === 'string' ? OPENROUTER_FREE_PINS.find(entry => entry.id === model) : undefined;
+}
+
+export const isOpenRouterFreePin = (model: unknown): boolean => Boolean(openRouterFreePin(model));
+
+/** Pins that can read a chart image, for the operator message. */
+export const openRouterVisionPins = (): OpenRouterFreePin[] => OPENROUTER_FREE_PINS.filter(entry => entry.vision);
+
 export function matchesFreeCatalog(raw: unknown, model: string, needsTools = false): boolean {
-  if (!isOpenRouterFreePin(model) || !raw || typeof raw !== 'object' || !('data' in raw) || !Array.isArray(raw.data) || 'error' in raw) return false;
+  const pin = openRouterFreePin(model);
+  if (!pin || !raw || typeof raw !== 'object' || !('data' in raw) || !Array.isArray(raw.data) || 'error' in raw) return false;
   const matches = raw.data.filter(row => row?.id === model);
   if (matches.length !== 1) return false;
   const row = matches[0];
+  // A vendor revision we did not approve can change defaults under us.
+  if (pin.canonicalSlug && row.canonical_slug !== pin.canonicalSlug) return false;
   // Muse requires reasoning and currently defaults to max. Do not silently
-  // lose the minimal-effort control or accept a different revision.
-  if (model === OPENROUTER_MUSE_FREE && (
-    row.canonical_slug !== 'meta/muse-ember-1.1-20261208' ||
+  // lose the minimal-effort control.
+  if (pin.minimalReasoning && (
     row.reasoning?.mandatory !== true ||
     !Array.isArray(row.reasoning.supported_efforts) ||
     !row.reasoning.supported_efforts.includes('minimal') ||

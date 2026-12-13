@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { OPENROUTER_CATALOG, OPENROUTER_FREE_MODEL as model } from '../../server/ai/openRouterFree';
+import { OPENROUTER_CATALOG, OPENROUTER_FREE_MODEL as model, OPENROUTER_FREE_PINS, isOpenRouterFreePin, matchesFreeCatalog } from '../../server/ai/openRouterFree';
 import { callProvider, resolveAIConfig } from '../../server/ai/provider';
 
 const row = { id: model, pricing: { prompt: '0', completion: '0' }, expiration_date: null,
@@ -120,5 +120,40 @@ describe('OpenRouter rate limits',()=>{
     expect(result).toMatchObject({status:429,message:expect.stringContaining('manually later')});
     expect(JSON.stringify(result)).not.toContain('private upstream');
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('approved OpenRouter free pins', () => {
+  const base = {
+    pricing: { prompt: '0', completion: '0' }, expiration_date: null,
+    endpoints: ['/api/v1/chat/completions'],
+    supported_parameters: ['max_tokens','temperature','response_format','tools','tool_choice'],
+  };
+  for (const pin of OPENROUTER_FREE_PINS) {
+    const row = {
+      ...base, id: pin.id,
+      ...(pin.canonicalSlug ? { canonical_slug: pin.canonicalSlug } : {}),
+      ...(pin.minimalReasoning ? {
+        reasoning: { mandatory: true, supported_efforts: ['minimal','low','high','max'] },
+        supported_parameters: [...base.supported_parameters, 'reasoning'],
+      } : {}),
+    };
+    it(`accepts ${pin.id} while its catalog record is zero-priced`, () => {
+      expect(matchesFreeCatalog({ data: [row] }, pin.id, true)).toBe(true);
+    });
+    it(`refuses ${pin.id} once any price appears`, () => {
+      const priced = { ...row, pricing: { prompt: '0', completion: '0.0001' } };
+      expect(matchesFreeCatalog({ data: [priced] }, pin.id, true)).toBe(false);
+    });
+    if (pin.canonicalSlug) {
+      it(`refuses ${pin.id} under a different revision`, () => {
+        expect(matchesFreeCatalog({ data: [{ ...row, canonical_slug: 'other/revision' }] }, pin.id, true)).toBe(false);
+      });
+    }
+  }
+  it('still refuses a free suffixed model that is not pinned', () => {
+    const row = { ...base, id: 'other/alias:free' };
+    expect(matchesFreeCatalog({ data: [row] }, 'other/alias:free', true)).toBe(false);
+    expect(isOpenRouterFreePin('other/alias:free')).toBe(false);
   });
 });
