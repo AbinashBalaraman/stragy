@@ -1,15 +1,19 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { useDerivativeRequest } from './useDerivativeRequest';
 import { gttInputSchema, parseGtt } from './derivativeContracts';
+import type { VisitorGttPrefill, VisitorModelSymbol } from '../../client/visitorScanner';
 import { NSE_SYMBOLS } from '../../shared/data/symbols';
 import { Zap, Copy, Check, ArrowRight, Calculator, Flame } from 'lucide-react';
 
 interface GttBracketCalculatorProps {
-  onSelectStockAndBacktest: (symbolId: number) => void;
+  onSelectStockAndBacktest?: (symbolId: number) => void;
+  visitorSymbol?: VisitorModelSymbol;
+  visitorPrefill?: VisitorGttPrefill;
 }
 
-export const GttBracketCalculator: React.FC<GttBracketCalculatorProps> = ({ onSelectStockAndBacktest }) => {
+export const GttBracketCalculator: React.FC<GttBracketCalculatorProps> = ({ onSelectStockAndBacktest, visitorSymbol, visitorPrefill }) => {
   const [selectedSymbolId, setSelectedSymbolId] = useState<number>(() => {
+    if (visitorSymbol) return visitorSymbol.symbolId;
     const symbol = NSE_SYMBOLS.find(s => s.ticker === 'TCS');
     if (!symbol) throw new Error('TCS is unavailable in the symbol catalog');
     return symbol.id;
@@ -20,15 +24,36 @@ export const GttBracketCalculator: React.FC<GttBracketCalculatorProps> = ({ onSe
   const [rewardRatio, setRewardRatio] = useState<number>(2.5);
   const [trailPct, setTrailPct] = useState<number>(0.5);
 
+  const [manualPreview, setManualPreview] = useState(false);
+  // Do not turn chat-prefilled values into an automatic preview when the
+  // visitor returns to ordinary controls on this same mounted panel.
+  const [reviewRequired, setReviewRequired] = useState(!!visitorSymbol);
+  const manualOnly = !!visitorSymbol || reviewRequired;
   const inputKey = JSON.stringify({ symbolId: selectedSymbolId, action, capitalAllocated, riskPct, rewardRatio, trailPct });
   const inputValid = gttInputSchema.safeParse({ symbolId: selectedSymbolId, action, capitalAllocated, riskPct, rewardRatio, trailPct }).success;
-  const { data: orderConfig, isLoading, error, invalidate, refresh } = useDerivativeRequest(inputKey, '/api/orders/gtt-bracket', parseGtt, { post: true, delay: 300, valid: inputValid });
+  const { data: orderConfig, isLoading, error, invalidate, refresh } = useDerivativeRequest(inputKey, '/api/orders/gtt-bracket', parseGtt, { post: true, delay: 300, valid: inputValid, enabled: !manualOnly || manualPreview });
   const [isCopied, setIsCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [isCopying, setIsCopying] = useState(false);
   const copyRevision = useRef(0);
   useEffect(() => () => { copyRevision.current++; }, []);
-  const changeInput = () => { invalidate(); copyRevision.current++; setIsCopied(false); setCopyError(null); setIsCopying(false); };
+  const changeInput = () => {
+    if (manualOnly) setManualPreview(false);
+    invalidate(); copyRevision.current++; setIsCopied(false); setCopyError(null); setIsCopying(false);
+  };
+  useLayoutEffect(() => {
+    if (visitorSymbol) {
+      setReviewRequired(true);
+      changeInput();
+      setSelectedSymbolId(visitorSymbol.symbolId);
+      if (visitorPrefill) {
+        setCapitalAllocated(visitorPrefill.capitalAllocated);
+        setRiskPct(visitorPrefill.riskPct);
+        setRewardRatio(visitorPrefill.rewardRatio);
+        setTrailPct(visitorPrefill.trailPct);
+      }
+    }
+  }, [visitorSymbol, visitorPrefill]);
   const copyPayload = async () => {
     if (!orderConfig || isLoading || !inputValid || isCopying) return;
     const revision = ++copyRevision.current;
@@ -44,6 +69,12 @@ export const GttBracketCalculator: React.FC<GttBracketCalculatorProps> = ({ onSe
   return (
     <div className="space-y-4">
       <p className="text-xs text-amber-300">Demo/model · Latest-only · Model reference date: 2026-09-30. Preview only, never submitted. Not a real GTT order or ready-to-dispatch broker payload. Assumes ₹0.05 tick size; broker fees, entitlement, product support and instrument mapping are unverified. No guaranteed execution, profit or loss cap.</p>
+      {manualOnly && !manualPreview && <div className="rounded-md border border-amber-500/30 p-3 text-xs">
+        <p>Selection only. No preview was calculated or order submitted. Check the hypothetical side and inputs to continue.</p>
+        <button type="button" onClick={() => setManualPreview(true)} disabled={!inputValid} className="mt-2 rounded bg-amber-500/20 px-3 py-1.5">
+          Calculate hypothetical preview
+        </button>
+      </div>}
       {isLoading && <p role="status">Calculating current input preview…</p>}
       {error && <p role="alert" className="text-rose-300">{error} <button onClick={refresh}>Retry preview</button></p>}
       {copyError && <p role="alert">{copyError}</p>}
@@ -119,7 +150,7 @@ export const GttBracketCalculator: React.FC<GttBracketCalculatorProps> = ({ onSe
               id="gtt-capital"
               value={capitalAllocated}
               onChange={e => { changeInput(); setCapitalAllocated(Number(e.target.value)); }}
-              step={10000}
+              step={manualOnly ? 1 : 10000}
               className="w-full bg-[#141417] border border-[rgba(236,236,237,0.12)] text-white font-mono text-xs font-bold rounded-xl px-3 py-2 outline-none focus:border-amber-500"
             />
           </div>
@@ -249,13 +280,13 @@ export const GttBracketCalculator: React.FC<GttBracketCalculatorProps> = ({ onSe
               </div>
             </div>
 
-            <button
+            {onSelectStockAndBacktest && <button
               onClick={() => onSelectStockAndBacktest(selectedSymbolId)}
               className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0c0c0e] font-bold text-xs shadow-md shadow-amber-500/20 transition-all flex items-center justify-center gap-1.5"
             >
               <span>Backtest Strategy on {orderConfig.ticker}</span>
               <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            </button>}
           </div>
         </div>
       )}

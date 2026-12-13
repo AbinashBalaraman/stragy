@@ -16,3 +16,4 @@ src/test/.tmp/
 
 .cache/
 .cache-test-*/
+/.stragy-fixture-lab-v1/

@@ -1,18 +1,27 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useState } from 'react';
 import { useDerivativeRequest } from './useDerivativeRequest';
 import { parseOptionChain } from './derivativeContracts';
+import type { VisitorModelSymbol } from '../../client/visitorScanner';
 import { NSE_SYMBOLS } from '../../shared/data/symbols';
 import { Layers, RefreshCw } from 'lucide-react';
 
 interface OptionChainScannerProps {
-  onSelectStockAndBacktest: (symbolId: number) => void;
+  onSelectStockAndBacktest?: (symbolId: number) => void;
+  visitorSymbol?: VisitorModelSymbol;
 }
 
-export const OptionChainScanner: React.FC<OptionChainScannerProps> = () => {
-  const [selectedTicker, setSelectedTicker] = useState<string>('^NSEI');
-  const { data, isLoading, error, invalidate, refresh } = useDerivativeRequest(selectedTicker, '/api/derivatives/option-chain?symbolId=' + encodeURIComponent(selectedTicker), parseOptionChain);
-
+export const OptionChainScanner: React.FC<OptionChainScannerProps> = ({visitorSymbol}) => {
+  const [selectedTicker, setSelectedTicker] = useState(visitorSymbol?.ticker ?? '^NSEI');
+  useLayoutEffect(() => { if (visitorSymbol) setSelectedTicker(visitorSymbol.ticker); }, [visitorSymbol]);
   const fnoSymbols = NSE_SYMBOLS.filter(s => s.lotSize && s.lotSize > 0);
+  // The route accepts only a positive numeric ID. Preserve the ticker as
+  // the response validator's key; never let a missing ID pick a default.
+  const candidates = fnoSymbols.filter(s => s.ticker === selectedTicker);
+  const id = candidates.length === 1 ? candidates[0].id : undefined;
+  const valid = id !== undefined && Number.isSafeInteger(id) && id > 0 &&
+    (visitorSymbol?.ticker !== selectedTicker || visitorSymbol.symbolId === id);
+  const { data, isLoading, error, invalidate, refresh } = useDerivativeRequest(
+    selectedTicker, '/api/derivatives/option-chain?symbolId=' + id, parseOptionChain, {valid});
 
   return (
     <div className="space-y-4">

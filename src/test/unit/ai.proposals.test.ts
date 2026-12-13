@@ -121,7 +121,7 @@ describe('createProposal: external AI (fake fetch)', () => {
     expect(r.proposal.originatingRevision).toBe('rev-12');
     expect(r.proposal.candidate.id).toBe(cur.id);
     expect(r.proposal.warnings).toContain('model warning');
-    expect(r.proposal.warnings.join(' ')).toMatch(/not been backtested, saved, or applied/);
+    expect(r.proposal.warnings.join(' ')).toMatch(/not been backtested, added to My Strategies or applied/);
     expect(r.proposal.changes.some((c) => c.startsWith('name'))).toBe(true);
     expect(r.proposal.applied).toBe(false);
     expect(r.proposal.executes).toBe(false);

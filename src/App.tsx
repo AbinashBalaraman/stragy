@@ -1,3 +1,9 @@
+import {resolveVisitorComparison,type VisitorComparisonRequest,type VisitorComparisonDisplayState} from './client/visitorComparison';
+import type { VisitorAnalyticsSelection } from './client/visitorAnalytics';
+import { DEFAULT_VISITOR_SCANNER_SCOPE, type VisitorScannerSelection,type VisitorScannerScope,type VisitorScannerRow } from './client/visitorScanner';
+import { downloadRunEvidence } from './components/results/RunEvidence';
+import { runVisitorDownload, type VisitorAction } from './client/visitorActions';
+import { compareCompatibility, consolidateComparisonRuns } from './client/comparisonCompatibility';
 import React, { useState, useEffect, useRef } from 'react';
 import { useInstruments } from './client/useInstruments';
 import { StrategyAST, BacktestResponse } from './shared/strategy/types';
@@ -8,7 +14,7 @@ import { requestBacktest } from './client/api';
 import type { RunRequestOptions } from './client/api';
 import { AppShell, type AppView } from './components/layout/AppShell';
 import { SymbolSearchSelector } from './components/layout/SymbolSearchSelector';
-import { commitStrategyLibrary, readStrategyLibrary } from './client/strategyLibrary';
+import { commitStrategyLibrary, getSavedStrategy, readStrategyLibrary } from './client/strategyLibrary';
 import { AiCopilotDock } from './components/chat/AiCopilotDock';
 import { StrategyBuilder } from './components/strategy/StrategyBuilder';
 import { ResultsDashboard } from './components/results/ResultsDashboard';
@@ -25,10 +31,42 @@ interface FailedAttempt {
 }
 
 export default function App() {
+  const [analyticsView,setAnalyticsView] = useState<{runId:string;requestId:number;selection:VisitorAnalyticsSelection}>();
+  const [matrixRequest,setMatrixRequest]=useState<VisitorComparisonRequest>();
+  const [matrixDisplay,setMatrixDisplay]=useState<VisitorComparisonDisplayState>();
+  const viewSerial=useRef(0);
   const [activeTab, setActiveTab] = useState<AppView>('builder');
   const {symbols, dataMode, status: instrumentStatus, retry} = useInstruments();
   const [initialWorkspace] = useState(() => loadWorkspaceState(() => localStorage, STRATEGY_TEMPLATES[0].strategy, { deferLegacyCommit: true }));
   const [strategy, setStrategy] = useState<StrategyAST>(initialWorkspace.strategy);
+  const [scannerScope,setScannerScope] = useState<VisitorScannerScope>(DEFAULT_VISITOR_SCANNER_SCOPE);
+  const [scannerSelection,setScannerSelection] = useState<VisitorScannerSelection>();
+  const [scannerRow,setScannerRow] = useState<VisitorScannerRow>();
+  const [pausedDraft,setPausedDraft] = useState<StrategyAST>();
+  const resetScanner = () => {
+    setPausedDraft(undefined); setScannerRow(undefined); setScannerSelection(undefined);
+    setScannerScope(DEFAULT_VISITOR_SCANNER_SCOPE);
+  };
+  const navigate = (view: AppView) => {
+    // A demo scanner that the visitor just used may retain its completed rows
+    // while the chat is visible. Observed screens never run behind the chat.
+    if (view === 'chat' && activeTab === 'scanner' && dataMode === 'demo') setPausedDraft(strategy);
+    else if (view !== 'chat' || dataMode !== 'demo') setPausedDraft(undefined);
+    setAnalyticsView(undefined);
+    setMatrixRequest(undefined);
+    if (view === 'scanner') setScannerSelection(undefined);
+    setActiveTab(view);
+  };
+  const openScanner = (selection: VisitorScannerSelection) => {
+    setScannerSelection(selection);
+    setPausedDraft(undefined);
+    setActiveTab('scanner');
+  };
+  const reviewScannerRow = (row:VisitorScannerRow) => {
+    setScannerRow(row);
+    navigate('chat');
+  };
+
   const savedRevision = useRef<WorkspaceRevision>(initialWorkspace.revision);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const saveGeneration = useRef(0);
@@ -36,6 +74,9 @@ export default function App() {
   const [backtestResult, setBacktestResult] = useState<BacktestResponse | null>(null);
   const [runDraftSignature, setRunDraftSignature] = useState<string | null>(null);
   const [previousStrategy, setPreviousStrategy] = useState<StrategyAST | null>(null);
+  const compactOrPending = useRef(false);
+  const [recent,setRecent] = useState<BacktestResponse[]>([]);
+  const [resultTab,setResultTab] = useState<'overview'|'compare'|'robustness'|'costs'|'trades'>('overview');
   const [comparisonResults, setComparisonResults] = useState<BacktestResponse[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [failed, setFailed] = useState<FailedAttempt | null>(null);
@@ -77,6 +118,9 @@ export default function App() {
   const undoDraftChange = () => { if (previousStrategy) { invalidateRun(); setStrategy(previousStrategy); setPreviousStrategy(null); } }; 
   const handleSymbolChange = (symbolId: number) => changeStrategy(snapshotStrategy(strategy, symbolId));
   const runSnapshot = async (input: StrategyAST, source: RunSource = 'Builder', options: RunRequestOptions = {}): Promise<BacktestResponse | null> => {
+    compactOrPending.current = true;
+    setMatrixRequest(undefined);
+    setAnalyticsView(undefined);
     const inputSignature = JSON.stringify(input);
     let snapshot: StrategyAST;
     try { snapshot = snapshotStrategy(input); } catch (error) { setRunError((error as Error).message); throw error; }
@@ -88,6 +132,10 @@ export default function App() {
       if (result.symbol.id !== snapshot.universe.symbolId || (options.asOf && result.bars.at(-1)?.date !== options.asOf)) {
         throw new Error('The result did not match the requested stock and cutoff. Check the instrument and try again.');
       }
+      compactOrPending.current = false;
+      setRecent(previous => consolidateComparisonRuns(result,previous).slice(0,2));
+      setAnalyticsView(undefined);
+      setResultTab('overview');
       setBacktestResult(result); setRunDraftSignature(inputSignature); if (source !== 'Chat') setActiveTab('results');
       return result;
     } catch (error) {
@@ -118,6 +166,8 @@ export default function App() {
     invalidateRun();
     setFailed(null);
     setRunError('');
+    setAnalyticsView(undefined);
+    setMatrixRequest(undefined);
     setBacktestResult(result);
     setRunDraftSignature(null);
     setActiveTab('results');
@@ -137,9 +187,142 @@ export default function App() {
   };
 
 
+  const onVisitorAction = async (action: VisitorAction): Promise<string> => {
+    if (action.kind === 'comparison') {
+      if (compactOrPending.current || failed || isLoading || !backtestResult) {
+        if (action.selection.operation==='batch') return action.selection.kind==='rerun'
+          ? 'Complete and compare two to four compatible generated runs first. No jobs were started.'
+          : 'Complete one generated backtest first, then prepare the sweep from that run. No jobs were started.';
+        return 'No current full comparison is available. Complete and compare two compatible runs first.';
+      }
+      if (action.selection.operation==='batch' && dataMode!=='demo') return 'Batch review requires generated data. No jobs started.';
+      const request={baselineRunId:backtestResult.backtestId, requestId:++viewSerial.current, selection:action.selection};
+      const answer=resolveVisitorComparison(request,backtestResult,comparisonResults);
+      if (!answer.ok) return answer.message;
+      if (action.selection.operation==='inspect') {
+        if (!answer.target) return 'That exact run is no longer in the comparison.';
+        setResultTab('overview');
+        selectRun(answer.target);
+        return 'Opened run '+answer.target.backtestId+' for '+answer.target.symbol.ticker+'. Nothing was re-run.';
+      }
+      setResultTab('compare');
+      setMatrixRequest(request);
+      setAnalyticsView({runId:backtestResult.backtestId,requestId:request.requestId,selection:{tab:'compare'}});
+      setActiveTab('results');
+      if (action.selection.operation==='batch') return 'Review the generated comparison in Analytics. No backtests start until you confirm the batch there.';
+      return action.selection.operation==='remove'
+        ? 'Review the exact comparison row before removing it. Saved records and completed runs stay unchanged.'
+        : 'Opened the comparison for '+backtestResult.symbol.ticker+'. No backtest or new market request.';
+    }
+    if (action.kind === 'navigate') {
+      if (action.view === 'scanner' && dataMode !== 'demo') {
+        return 'Open Market Scanner in the navigation to request observed rankings. Chat did not start a broad market request.';
+      }
+      if (action.view === 'results') {setMatrixRequest(undefined);setAnalyticsView(undefined);setResultTab(action.resultTab ?? 'overview');}
+      setActiveTab(action.view);
+      if (action.section) {
+        requestAnimationFrame(() => {
+          const section = document.querySelector<HTMLElement>('[data-step="' + action.section + '"]');
+          section?.focus({preventScroll:true});
+          section?.scrollIntoView({block:'start'});
+        });
+      }
+      return action.hint ?? 'Opened ' + ({builder:'Builder',results:'Analytics',scanner:'Market Scanner',library:'My Strategies'})[action.view] + '.';
+    }
+    if (action.kind === 'save-strategy') {
+      const copy = await saveToLibrary({...strategy, name:action.name ?? strategy.name});
+      return 'Saved the current Builder strategy as a new copy, “' + copy.name + '”. Existing versions are unchanged.';
+    }
+    if (action.kind === 'library') {
+      const state = readStrategyLibrary(localStorage);
+      if (state.corrupt) return 'The local library needs recovery. Nothing changed.';
+      const entries = state.entries.filter(entry =>
+        (action.operation === 'restore' ? !!entry.deletedAt : !entry.deletedAt)
+        && getSavedStrategy(entry).name.toLowerCase() === action.name.toLowerCase());
+      if (entries.length !== 1) return entries.length ? 'Multiple copies have that name. Select the intended one in My Strategies.' : 'No matching copy in this browser. Check My Strategies.';
+      const entry = entries[0];
+      const selected = getSavedStrategy(entry,action.revision);
+      if (action.operation === 'load') return handleLoadStrategy(selected)
+        ? 'Loaded “' + selected.name + '” into Builder. Undo last draft change is available.' : 'This saved draft could not be loaded.';
+      const op = action.operation === 'rename' ? {type:'rename' as const, id:entry.id, name:action.newName!}
+        : action.operation === 'duplicate' ? {type:'duplicate' as const,id:entry.id,revision:action.revision}
+        : {type:'restore' as const,id:entry.id};
+      await commitStrategyLibrary(localStorage,state.revision,op);
+      return action.operation === 'rename' ? 'Renamed the saved copy to “' + action.newName + '”. Previous revisions retained.'
+        : action.operation === 'duplicate' ? 'Duplicated “' + selected.name + '” in My Strategies.' : 'Restored “' + selected.name + '” from trash.';
+    }
+    if (action.kind==='analytics' || action.kind==='save-tested') {
+      const last=recent[0];
+      if (compactOrPending.current || !last || failed || isLoading) {
+        return 'No full Analytics evidence for the latest request. Complete a successful backtest first. Nothing was changed.';
+      }
+      const identity=last.symbol.ticker+' through '+last.bars.at(-1)?.date;
+      if (action.kind==='save-tested') {
+        const copy=await saveToLibrary({...last.strategy,name:action.name ?? last.strategy.name});
+        return 'Saved the tested strategy for '+identity+' as a new copy, “'+copy.name+'”. Builder and earlier revisions are unchanged.';
+      }
+      if (backtestResult?.backtestId !== last.backtestId) {
+        if (action.selection.tab !== 'overview') return 'Analytics is showing a different run. Say “Open my latest backtest” before filtering it.';
+        selectRun(last);
+      }
+      setMatrixRequest(undefined);
+      setResultTab(action.selection.tab);
+      setAnalyticsView({runId:last.backtestId,requestId:++viewSerial.current,selection:action.selection});
+      setActiveTab('results');
+      return 'Opened Analytics for '+identity+'. No new run or provider request.';
+    }
+    if (compactOrPending.current && (action.kind === 'compare-recent' || action.kind === 'replay' || (action.kind === 'download' && action.file !== 'strategy-json'))) {
+      return 'The latest request has no complete Analytics evidence. A compact research result or failed run does not replace an earlier full run. Nothing was exported or rerun.';
+    }
+    if (action.kind === 'replay') {
+      const last = recent[0], end = last?.bars.at(-1)?.date;
+      if (dataMode !== 'demo' || !last || !end || failed || isLoading) return 'There is no current successful generated run to replay.';
+      const replay = await runSnapshot(last.strategy,'Rerun',{
+        start:last.bars[0].date,end,asOf:end,initialCapital:last.metrics.initialCapital,
+      });
+      if (!replay) return 'The replay did not finish. Nothing is presented as verified.';
+      const check = compareCompatibility(last,replay);
+      return check.compatible ? 'Replayed the same generated strategy, data, period and capital in Analytics for ' + last.symbol.ticker + '.'
+        : 'A new run completed, but it is not an exact replay: ' + check.reasons.join('; ') + '.';
+    }
+    if (action.kind === 'download') {
+      const latest = !isLoading && !failed ? recent[0] : undefined;
+      const started = await runVisitorDownload(action.file,{
+        'strategy-json':exportDraft,
+        'last-run-json':latest ? () => downloadRunEvidence(latest,'json') : undefined,
+        'trades-csv':latest ? () => downloadRunEvidence(latest,'csv') : undefined,
+      });
+      if (started.status === 'unavailable') return 'No completed run is available for the latest request. Nothing was downloaded.';
+      if (started.status === 'failed') return 'The export could not be validated or started. Check Analytics or the browser’s download settings.';
+      return 'Started a local ' + (action.file === 'strategy-json' ? 'Builder strategy JSON' :
+        (action.file === 'trades-csv' ? 'closed trades CSV' : 'run JSON') + ' for ' + latest?.symbol.ticker + ' through ' + latest?.bars.at(-1)?.date) + ' download.';
+    }
+    if (action.kind === 'compare-recent') {
+      if (failed || isLoading || recent.length < 2) return 'Complete two successful Builder, scanner or chat backtests in this tab before comparing.';
+      const [latest,previous] = recent;
+      const check = compareCompatibility(latest,previous);
+      if (!check.compatible) return 'These runs are not comparable: ' + check.reasons.join('; ') + '. No ranking was made.';
+      setComparisonResults(consolidateComparisonRuns(latest,[previous,...comparisonResults]));
+      setResultTab('compare'); selectRun(latest);
+      return 'Opened the two compatible runs in the comparison matrix. Existing comparison entries were retained.';
+    }
+    if (action.kind === 'load-template') {
+      const template = STRATEGY_TEMPLATES.find(row => row.id === action.templateId);
+      return template && handleLoadStrategy(template.strategy)
+        ? 'Loaded “' + template.name + '” in Builder. Undo last draft change is available.'
+        : 'No matching template ID was found. See the templates in My Strategies.';
+    }
+    if (action.kind === 'undo') {
+      if (!previousStrategy) return 'There is no Builder change to undo in this tab.';
+      undoDraftChange();
+      return 'Restored the previous Builder draft. No backtest was run.';
+    }
+    return 'That operation is not available here. Nothing changed.';
+  };
+
   const footer = (
     <div role="status" aria-live="polite" className="text-xs">
-      {saveStatus}
+      Builder: {saveStatus}
       {backtestResult && (runDraftSignature === null ? ' · Selected run, draft unchanged'
         : JSON.stringify(strategy) !== runDraftSignature ? ' · Draft differs from this run' : '')}
       {previousStrategy && <button type="button" onClick={undoDraftChange} className="ml-2 underline">Undo last draft change</button>}
@@ -148,8 +331,8 @@ export default function App() {
   );
 
   return (
-    <AppShell activeView={activeTab} dataMode={dataMode} onNavigate={setActiveTab} footer={footer}
-      onNewChat={() => { setNewChat(n => n + 1); setActiveTab('chat'); setRunError(''); }}>
+    <AppShell activeView={activeTab} dataMode={dataMode} onNavigate={navigate} footer={footer}
+      onNewChat={() => { setMatrixRequest(undefined); setNewChat(n => n + 1); setActiveTab('chat'); setRunError(''); }}>
       {instrumentStatus === 'unavailable' && <div role="alert" className="instrument-warning">
         <span>Instrument list unavailable. You can still edit your strategy. No substitute was selected.</span>
         <button type="button" onClick={retry}>Retry instruments</button>
@@ -162,6 +345,13 @@ export default function App() {
       <div hidden={activeTab !== 'chat'} style={activeTab === 'chat' ? undefined : {display:'none'}}
         className="flex min-h-0 flex-1 flex-col">
         <AiCopilotDock
+          scannerScope={scannerScope} onOpenScanner={openScanner} scannerRow={scannerRow} onResetScanner={resetScanner}
+          onComparisonDraft={runId=>{
+            if (compactOrPending.current || failed || isLoading || !backtestResult) return;
+            const source=resolveVisitorComparison({baselineRunId:backtestResult.backtestId,requestId:++viewSerial.current,selection:{operation:'inspect',runId}},backtestResult,comparisonResults);
+            if (source.ok && source.target && source.target.symbol.id===source.target.strategy.universe.symbolId) return source.target;
+          }}
+          onVisitorAction={onVisitorAction} recentRuns={recent} onCompactBacktest={() => {compactOrPending.current=true;}}
           variant="full" strategy={strategy} symbols={symbols} dataMode={dataMode} newConversationSignal={newChat}
           onApplyVariation={input => { changeStrategy(snapshotStrategy(input)); return true; }}
           onResearchBacktest={(input, asOf) => runSnapshot(input, 'Chat', asOf ? scannerBacktestOptions(asOf) : {})}
@@ -204,14 +394,19 @@ export default function App() {
               )}
             </div>
           )}
-          {(backtestResult || (!failed && !isLoading)) && <ResultsDashboard canRun={canRun} result={backtestResult} comparisonResults={comparisonResults}
+          {(backtestResult || (!failed && !isLoading)) && <ResultsDashboard
+            comparisonRequest={matrixRequest} comparisonDisplay={matrixDisplay} onComparisonDisplay={setMatrixDisplay}
+            visitorSelection={analyticsView} initialTab={resultTab} canRun={canRun} result={backtestResult} comparisonResults={comparisonResults}
             onReRun={rerun} onApplyStrategy={handleLoadStrategy} onUpdateComparisonList={setComparisonResults}
             onSelectActiveResult={selectRun} isLoading={isLoading} />}
         </div>
       )}
-      {activeTab === 'scanner' && (
-        <div role="region" aria-label="Market scanner" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto">
-          <MarketScannerView strategy={strategy} onSelectStockAndBacktest={(symId, asOf) => {
+      {(activeTab === 'scanner' || (activeTab === 'chat' && pausedDraft === strategy && dataMode === 'demo')) && (
+        <div role="region" aria-label="Market scanner" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto"
+          hidden={activeTab !== 'scanner'} style={activeTab==='scanner' ? undefined : {display:'none'}}>
+          <MarketScannerView strategy={strategy} visitorDemoMode={dataMode === 'demo'}
+            visitorSelection={scannerSelection} visitorInitialScope={scannerScope} onScannerScopeChange={setScannerScope} onVisitorReviewRow={reviewScannerRow}
+            onSelectStockAndBacktest={(symId, asOf) => {
             let options: RunRequestOptions;
             try { options = scannerBacktestOptions(asOf); }
             catch (error) { setRunError((error as Error).message); return; }

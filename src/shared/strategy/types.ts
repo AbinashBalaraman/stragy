@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import type { RegisteredIndicatorType } from './registry';
 import type { InstrumentMetadataSchema } from '../contracts/strategy-v2';
 
 export type Timeframe = '1m' | '5m' | '15m' | '1H' | '1D' | '1W';
 
-export type IndicatorType = 'SMA' | 'EMA' | 'RSI' | 'BBANDS' | 'MACD' | 'SUPERTREND' | 'ATR' | 'VOLUME_SMA';
+export type IndicatorType = RegisteredIndicatorType;
 
 export type PriceField = 'open' | 'high' | 'low' | 'close' | 'volume' | 'candleBody' | 'upperWick' | 'lowerWick';
 

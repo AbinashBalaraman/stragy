@@ -1,6 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { runBacktest } from '../backtest/engine';
-import { scanUniverseAsync } from '../backtest/scanner';
+import { executeScanPayload } from './scanExecutor';
 import { buildMarketSnapshot } from '../backtest/marketSnapshot';
 import { parseBacktestResult } from '../../shared/contracts/research';
 import { redact } from '../config';
@@ -10,7 +10,7 @@ async function main() {
   const payload = workerData as ResearchPayload;
   parentPort?.postMessage({ type: 'progress', stage: payload.kind ?? 'backtest' });
   if (payload.kind === 'scan') {
-    const result = await scanUniverseAsync(payload.strategy, payload.universe, { mode: payload.mode, asOf: payload.asOf, limit: payload.limit, offset: payload.offset });
+    const result = await executeScanPayload(payload);
     parentPort?.postMessage({ type:'result',result }); return;
   }
   if (payload.kind === 'market') {

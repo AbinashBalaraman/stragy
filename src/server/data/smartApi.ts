@@ -712,10 +712,10 @@ export function calculateMarketMovers(trends: StockTrendData[], universe: string
   const volumeShockers = comparable.filter(row => row.volumeRatio > 1.2)
     .sort((a, b) => b.volumeRatio - a.volumeRatio || a.id - b.id).slice(0, 8);
 
-  // Near 52-Week High (< 4.5% distance)
+  // Near 52-Week High (at most 6% away, up to 250 daily bars)
   const nearFiftyTwoWeekHigh = [...targetPool].filter(t => t.distFrom52WHigh <= 6.0).sort((a, b) => a.distFrom52WHigh - b.distFrom52WHigh);
 
-  // Near 52-Week Low (< 4.5% distance from low)
+  // Near 52-Week Low (at most 6% away, up to 250 daily bars)
   const nearFiftyTwoWeekLow = [...targetPool].filter(t => t.distFrom52WLow <= 6.0).sort((a, b) => a.distFrom52WLow - b.distFrom52WLow);
 
   // Derivatives Build-up categorisation

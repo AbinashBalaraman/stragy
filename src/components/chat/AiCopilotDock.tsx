@@ -1,15 +1,33 @@
+import { visitorLibrary } from '../../client/visitorLibrary';
+import { comparisonDraftRequest, visitorComparison } from '../../client/visitorComparison';
+import { visitorAnalytics } from '../../client/visitorAnalytics';
+import { visitorRuleEdit } from '../../client/visitorRules';
+import { visitorControlEdit } from '../../client/visitorControls';
+import { renderRuleInPlainLanguage } from '../../shared/strategy/renderPlainLanguage';
+import { visitorScanner,applyVisitorScannerView,SCANNER_TABS, DEFAULT_VISITOR_SCANNER_SCOPE,type VisitorScannerSelection,type VisitorScannerScope,type VisitorScannerRow } from '../../client/visitorScanner';
+import { parseVisitorAction, type VisitorAction } from '../../client/visitorActions';
+import { checkedIntent, visitorIntent, readSentence, blockConditionalJob } from '../../client/groundedRead';
+import { formatMoverResult, moverSide, type MoverSide } from '../../client/moverIntent';
+import { strategyWorkflow } from '../../client/strategyWorkflow';
+import { ResearchJournal, type JournalView } from './ResearchJournal';
+import { journalRequest, chartRequest, type RequestedInterval } from '../../client/visitorWorkspace';
+import { visitorClose } from '../../client/visitorClose';
+import { scanHandoff, type ScanHandoff } from '../../client/visitorScan';
+import { visitorEdit } from '../../client/visitorEdits';
 import React, { useEffect, useRef, useState } from 'react';
 import { Send, RotateCcw, X, Plus } from 'lucide-react';
 import {
   ARCHIVE_KEY, HISTORY_KEY, contextQuestion, describeScreen, describeStrategy, explainTrades, readConversation, writeConversation,
   type ChatMessage, type Conversation, type ScreenMemory,
 } from '../../client/researchMemory';
+import { ChartMatcher } from './ChartMatcher';
 import { ResearchWelcome, ResearchContext } from './ResearchDesk';
 import type { BacktestResponse, StrategyAST, SymbolMeta } from '../../shared/strategy/types';
 import { snapshotStrategy } from '../../client/workspace';
 import { canonicalStrategySignature, exitRuleCompatibility } from '../../shared/strategy/backtestReview';
 import { assertProposalCurrent, parseStrategyProposal, type StrategyProposal } from '../../shared/contracts/ai-proposal';
-import { requestScan, type ScanResult } from '../../client/api';
+import { examples, requestMarketTool } from '../../client/marketTools';
+import { ApiError, requestScan, type ScanResult } from '../../client/api';
 import { requestResearchChat } from '../../client/researchChat';
 import type { ResearchScreenPlan } from '../../shared/contracts/research-chat';
 import { ScreenResultCard } from './ScreenResultCard';
@@ -19,8 +37,10 @@ import type { BacktestReview, ReviewSource } from './types';
 import { summarizeRunData } from './runSummary';
 import {
   classifyReviewReply,
+  isImmediateDemoCommand,
   parseBacktestIntent,
   resolveStock,
+  reviewCutoff,
   type ReviewReply,
 } from './researchFollowUp';
 
@@ -29,6 +49,14 @@ export type { ChatMessage } from '../../client/researchMemory';
 export type CopilotVariant = 'full' | 'dock';
 
 interface Props {
+  scannerScope?:VisitorScannerScope;
+  scannerRow?:VisitorScannerRow;
+  onOpenScanner?:(selection:VisitorScannerSelection)=>void;
+  onResetScanner?:()=>void;
+  onVisitorAction?: (action:VisitorAction) => Promise<string>;
+  onComparisonDraft?: (runId:string)=>BacktestResponse|undefined;
+  onCompactBacktest?: () => void;
+  recentRuns?: BacktestResponse[];
   strategy: StrategyAST;
   dataMode?: 'real' | 'demo' | 'unknown';
   onApplyVariation?: (strategy: StrategyAST) => boolean | void | Promise<boolean | void>;
@@ -45,7 +73,8 @@ interface Props {
 type Proposal = StrategyProposal & { sourceSnapshot: string; validatedCandidate: StrategyAST };
 
 const methodLabel = (method: string, provider: { name: string; model: string | null; aiGenerated: boolean }): string => {
-  if (provider.aiGenerated) return 'AI-generated via ' + provider.name + (provider.model ? ' / ' + provider.model : '') + ' · verify factual claims with data';
+  if (method === 'external_ai' && provider.name === 'get_research_context') return 'Read-only context tool · requested by OpenRouter, answered locally';
+  if (provider.aiGenerated) return 'AI-generated via ' + provider.name + (provider.model && !provider.name.endsWith(provider.model) ? ' / ' + provider.model : '') + ' · verify factual claims with data';
   if (method === 'local_heuristic') return 'Local keyword rules · not AI';
   if (method === 'rule_parser') return 'Built-in rule parser · not AI';
   return 'Unavailable · no result was invented';
@@ -68,7 +97,7 @@ function isCurrentReviewResult(result: BacktestResponse | null | void | undefine
 /**
  * The primary Stragy research conversation. It reuses the validated proposal and
  * screen contracts, keeps apply/save/run separate, and only executes a backtest
- * after an explicit review of the exact frozen assumptions.
+ * after an explicit review, except for opt-in, exact local demo requests.
  */
 export const AiCopilotDock: React.FC<Props> = ({
   strategy,
@@ -82,6 +111,10 @@ export const AiCopilotDock: React.FC<Props> = ({
   newConversationSignal,
   onCancelResearch,
   onSaveStrategy,
+  onVisitorAction,
+  onComparisonDraft,
+  onCompactBacktest,
+  recentRuns = [],scannerScope=DEFAULT_VISITOR_SCANNER_SCOPE,scannerRow,onOpenScanner,onResetScanner,
 }) => {
   const [initial] = useState(() => readConversation(HISTORY_KEY));
   const [messages, setMessages] = useState<ChatMessage[]>(initial.messages);
@@ -89,11 +122,76 @@ export const AiCopilotDock: React.FC<Props> = ({
   const [memory, setMemory] = useState<ScreenMemory | null>(initial.context);
   const [restored, setRestored] = useState(Boolean(initial.context));
   const [expanded, setExpanded] = useState(false);
+  const [privateAI, setPrivateAI] = useState(false);
+  const [privateAvailable, setPrivateAvailable] = useState(false);
+  const [scannerReview,setScannerReview]=useState<{command:VisitorScannerSelection;description:string;mode:string;draft:string}>();
+  const seenScanner=useRef<VisitorScannerRow|undefined>(undefined);
+  const journalView=useRef<JournalView>(null),chartCorrection=useRef(false);
+  const [chartInterval,setChartInterval]=useState<RequestedInterval>();
+  const [chartTickers,setChartTickers]=useState<string>();
+  const [chartOpen,setChartOpen]=useState(false);
+  const [simulationLab,setSimulationLab]=useState(false);
+  const [historyLab,setHistoryLab]=useState(false);
+  const [calendarLab,setCalendarLab]=useState(false);
+  const [sessionLab,setSessionLab]=useState(false);
+  const [eventsLab,setEventsLab]=useState(false);
+  const [localTools, setLocalTools] = useState(false);
+  const [trustedDemo, setTrustedDemo] = useState(false);
+  const [toolEvidence, setToolEvidence] = useState('');
+  const autoRun = useRef<string | null>(null);
+  const [journalDirection,setJournalDirection]=useState<MoverSide>('both');
+  const [journalChart,setJournalChart]=useState<unknown>();
+  const marketSide=useRef<MoverSide>('both');
+  const marketRead = useRef<string|undefined>(undefined);
+  const marketScan = useRef<ScanHandoff|null>(null);
+  const marketRequest = useRef<AbortController | null>(null);
+  const passphrase = useRef<HTMLInputElement>(null);
+  const checkPrivateChat = async () => {
+    try {
+      const response = await fetch('/api/ai/status', { mode: 'same-origin', redirect: 'error', cache: 'no-store' });
+      const status = response.ok ? await response.json() : {};
+      setPrivateAvailable(status.privateChatAvailable === true);
+      setLocalTools(status.localToolsAvailable === true);
+      setHistoryLab(status.chartHistoryAvailable===true);
+      setCalendarLab(status.chartCalendarAvailable===true);
+      setSessionLab(status.chartSessionAvailable===true);
+      setEventsLab(status.chartEventsAvailable===true);
+      setSimulationLab(status.localToolsAvailable===true && status.chartSimulationAvailable===true);
+      if (!status.localToolsAvailable) setTrustedDemo(false);
+      return status.localToolsAvailable === true;
+    } catch {
+      setPrivateAvailable(false);
+      setTrustedDemo(false);
+      setLocalTools(false);
+      setSimulationLab(false);
+      setHistoryLab(false);
+      setCalendarLab(false);
+      setSessionLab(false);
+      setEventsLab(false);
+      return false;
+    }
+  };
   const [shareContext, setShareContext] = useState(false);
   const [shareTurns, setShareTurns] = useState(false);
   // This optional, in-memory window never includes restored text, local
   // approvals, job responses or account records. It resets with the chat.
   const turns = useRef<{ role: 'user' | 'assistant'; text: string }[]>([]);
+  // Per-chat history never crosses an explicit private access boundary, even
+  // if a response from the previous window arrives after locking.
+  const togglePrivateAI = (allowed: boolean) => {
+    marketRead.current = undefined;
+    marketScan.current = null;
+    turns.current = [];
+    setShareTurns(false);
+    setShareContext(false);
+    if (!allowed) {
+      setTrustedDemo(false);
+      autoRun.current = null;
+      marketRequest.current?.abort();
+    }
+    setPrivateAI(allowed);
+  };
+  const privateLocked = privateAvailable && !privateAI;
   const [archiveFailed, setArchiveFailed] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [screenPlan, setScreenPlan] = useState<ResearchScreenPlan | null>(null);
@@ -108,12 +206,14 @@ export const AiCopilotDock: React.FC<Props> = ({
   const [applyStatus, setApplyStatus] = useState('');
   const [clipboardStatus, setClipboardStatus] = useState('');
   const [saveStatus, setSaveStatus] = useState('');
-  const [historyStatus, setHistoryStatus] = useState('History stays in this browser.');
+  const [historyStatus, setHistoryStatus] = useState('Chat history stays in this browser.');
   const [review, setReview] = useState<BacktestReview | null>(null);
   const [reviewStatus, setReviewStatus] = useState<'idle' | 'running' | 'complete' | 'cancelled'>('idle');
   const [reviewError, setReviewError] = useState('');
+  const completedCutoff = useRef<string | undefined>(undefined);
+  const focusConversation = useRef(false);
   const [validatedResult, setValidatedResult] = useState<BacktestResponse | null>(null);
-  const [awaitingSymbolFor, setAwaitingSymbolFor] = useState<ReviewSource | null>(null);
+  const [awaitingSymbolFor, setAwaitingSymbolFor] = useState<{source: ReviewSource; asOf?: string} | null>(null);
   const [lastContext, setLastContext] = useState<ReviewSource | null>(null);
   const pendingApply = useRef<{ id: string; snapshot: string } | null>(null);
   const clipboardGeneration = useRef(0);
@@ -129,6 +229,10 @@ export const AiCopilotDock: React.FC<Props> = ({
   const snapshot = JSON.stringify(strategy);
   const full = variant === 'full';
   const demo = dataMode === 'demo';
+  useEffect(() => {
+    if (demo && ['127.0.0.1', 'localhost'].includes(window.location.hostname)) void checkPrivateChat();
+    else { setTrustedDemo(false); setLocalTools(false); }
+  }, [demo]);
   const activeMemory = memory && (memory.mode === dataMode || (!restored && dataMode === 'unknown')) ? memory : null;
   const focusedSymbol = activeMemory?.focus && symbols.find(item =>
     item.id === activeMemory.focus!.id && item.ticker === activeMemory.focus!.ticker);
@@ -153,7 +257,11 @@ export const AiCopilotDock: React.FC<Props> = ({
       }
       pendingApply.current = null;
     }
+    setScannerReview(undefined);
     revision.current++;
+    marketRead.current = undefined;
+    marketScan.current = null;
+    setAwaitingSymbolFor(null);
     generation.current++;
     clipboardGeneration.current++;
     runGeneration.current++;
@@ -184,7 +292,8 @@ export const AiCopilotDock: React.FC<Props> = ({
 
   useEffect(() => {
     const saved = writeConversation(HISTORY_KEY, { messages, context: memory });
-    setHistoryStatus(saved ? 'Saved in this browser.' : 'History was not saved: browser storage is unavailable or full.');
+    setHistoryStatus(!saved ? 'Chat history was not saved: browser storage is unavailable or full.'
+      : messages.length || memory ? 'Chat history saved in this browser.' : 'Chat history stays in this browser.');
   }, [messages, memory]);
 
   useEffect(() => {
@@ -196,7 +305,7 @@ export const AiCopilotDock: React.FC<Props> = ({
   }, [newConversationSignal]);
 
   useEffect(() => {
-    if (messages.at(-1)?.methodLabel === 'From this workspace · no AI call') {
+    if (focusConversation.current || messages.at(-1)?.methodLabel === 'From this workspace · no AI call') {
       lastReply.current?.scrollIntoView?.({ block: 'center' });
       return;
     }
@@ -207,7 +316,8 @@ export const AiCopilotDock: React.FC<Props> = ({
     endRef.current?.scrollIntoView?.({ block: 'end' });
   }, [messages, review, screenPlan, scanResult, proposal, validatedResult, scanError, error]);
 
-  const append = (sender: ChatMessage['sender'], text: string, extras: Pick<ChatMessage, 'methodLabel' | 'warnings'> = {}) => {
+  const append = (sender: ChatMessage['sender'], text: string, extras: Pick<ChatMessage, 'methodLabel' | 'warnings'> = {}, focus = false) => {
+    focusConversation.current = focus;
     setMessages(old => [...old, {
       id: Date.now() + '-' + old.length,
       sender,
@@ -223,17 +333,28 @@ export const AiCopilotDock: React.FC<Props> = ({
   };
 
   const resetConversation = (next: Conversation = { messages: [], context: null }) => {
+    setJournalChart(undefined);
     generation.current++;
     runGeneration.current++;
     clipboardGeneration.current++;
     abort.current?.abort();
     onCancelResearch?.();
+    setScannerReview(undefined);onResetScanner?.();
     setMessages(next.messages);
     setMemory(next.context);
     setRestored(Boolean(next.context));
     setExpanded(false);
     setShareContext(false);
     setShareTurns(false);
+    setPrivateAI(false);
+    setTrustedDemo(false);
+    setToolEvidence('');
+    marketRequest.current = null;
+    setChartOpen(false);setChartTickers(undefined);setChartInterval(undefined);chartCorrection.current=false;
+    completedCutoff.current = undefined;
+    autoRun.current = null;
+    marketRead.current = undefined;
+    marketScan.current = null;
     turns.current = [];
     reviewRef.current = null;
     setPrompt('');
@@ -323,9 +444,10 @@ export const AiCopilotDock: React.FC<Props> = ({
     append('assistant', 'The previous backtest review was set aside because you started a new research request. Nothing was run.');
   };
 
-  const prepareReview = (sourceType: ReviewSource, symbol: SymbolMeta, asOfOverride?: string) => {
+  const prepareReview = (sourceType: ReviewSource, symbol: SymbolMeta, asOfOverride?: string, requested = false, scanDraft?: StrategyAST) => {
     supersedeReview();
-    const base = selectBaseContext(sourceType);
+    const base = scanDraft ? { strategy:scanDraft,asOf:asOfOverride,sourceLabel:'Generated demo · exact screen definition',
+      assumptions:['The scan’s rules, current match, exits and costs are frozen for this review. Builder is unchanged.'] } : selectBaseContext(sourceType);
     if (!base) {
       append('assistant', 'There is no reviewed screen or draft to test. Describe a screen first, then ask to backtest it on a stock.');
       return;
@@ -379,6 +501,11 @@ export const AiCopilotDock: React.FC<Props> = ({
       setReviewStatus('idle');
       setReviewError('');
       setAwaitingSymbolFor(null);
+      if (requested && demo && localTools && trustedDemo && onResearchBacktest) {
+        autoRun.current = next.id;
+        append('assistant', 'Running a generated backtest on ' + symbol.ticker + (next.asOf ? ' through ' + next.asOf : '') + '. Builder and broker accounts stay unchanged.');
+        return;
+      }
       append('assistant', 'I prepared a backtest review for ' + symbol.ticker + '. Nothing has been applied or run. Review the assumptions, then choose “Use these assumptions and run”.');
     } catch (caught) {
       setReviewError((caught as Error).message);
@@ -388,15 +515,29 @@ export const AiCopilotDock: React.FC<Props> = ({
     }
   };
 
-  const askForSymbol = (sourceType: ReviewSource, detail: string) => {
-    setAwaitingSymbolFor(sourceType);
+  useEffect(()=>{
+    if (!scannerRow || scannerRow===seenScanner.current) return;
+    seenScanner.current=scannerRow;
+    const target=symbols.find(row=>row.id===scannerRow.symbolId && row.ticker===scannerRow.ticker);
+    const date=scannerRow.asOf;
+    setScannerReview(undefined);
+    if (!target || !/^\d{4}-\d{2}-\d{2}$/.test(date) || busy) {
+      append('assistant','This scanner row is no longer current. Return to its dated results and choose it again.',{},true);
+      return;
+    }
+    prepareReview('workspace',target,date);
+    // Only the explicit scanner-row callback is an interaction, never a re-render.
+  },[scannerRow]);
+
+  const askForSymbol = (source: ReviewSource, detail: string, asOf?: string) => {
+    setAwaitingSymbolFor({source, asOf});
     append('assistant', detail);
   };
 
-  const clarifyExcludedStock = (sourceType: ReviewSource) =>
-    askForSymbol(sourceType, 'Which stock should I use instead? Reply with one NSE ticker. No review was prepared and nothing was run.');
+  const clarifyExcludedStock = (sourceType: ReviewSource, asOf?: string) =>
+    askForSymbol(sourceType, 'Which stock should I use instead? Reply with one NSE ticker. No review was prepared and nothing was run.', asOf);
 
-  const handleBacktestFollowUp = (text: string, stockQuery: string | null, sourceType = currentBaseType()) => {
+  const handleBacktestFollowUp = (text: string, stockQuery: string | null, sourceType = currentBaseType(), asOf?: string) => {
     supersedeReview();
     setAwaitingSymbolFor(null);
     if (!sourceType) {
@@ -407,33 +548,45 @@ export const AiCopilotDock: React.FC<Props> = ({
       append('assistant', 'The NSE symbol list is unavailable, so I cannot safely identify that stock. Choose Retry instruments, then ask again. Nothing was run.');
       return;
     }
-    if (sourceType === 'workspace' && stockQuery === null) {
-      const selected = symbols.find(symbol => symbol.id === strategy.universe.symbolId);
-      if (selected) prepareReview('workspace', selected);
-      else askForSymbol('workspace', 'The builder stock is not in this list. Which available stock should I test? Nothing was run.');
+    if (asOf && sourceType === 'screen') {
+      append('assistant', 'A screen uses its own observation date. To choose a cutoff, ask to backtest your builder strategy through YYYY-MM-DD. Nothing was run.');
       return;
     }
-    if (sourceType === 'workspace' && !stockQuery) {
-      askForSymbol('workspace', 'Which stock should I test the builder on? Nothing was run.');
+    // A failed or partial ticker parse is never authority to run the default.
+    const intent = parseBacktestIntent(text);
+    if (sourceType === 'workspace' && intent.kind === 'workspace' && stockQuery === null) {
+      const selected = symbols.find(symbol => symbol.id === strategy.universe.symbolId);
+      if (selected) prepareReview('workspace', selected, asOf, isImmediateDemoCommand(text));
+      else askForSymbol('workspace', 'The builder stock is not in this list. Which available stock should I test? Nothing was run.', asOf);
+      return;
+    }
+    if (sourceType === 'workspace' && stockQuery === '') {
+      askForSymbol('workspace', 'Which stock should I test the builder on? Nothing was run.', asOf);
       return;
     }
     const resolution = resolveStock(stockQuery, text, symbols);
-    if (resolution.status === 'excluded') return clarifyExcludedStock(sourceType);
+    if (resolution.status === 'excluded') return clarifyExcludedStock(sourceType, asOf);
     if (resolution.status === 'resolved') {
-      prepareReview(sourceType, resolution.symbol);
+      prepareReview(sourceType, resolution.symbol, asOf, isImmediateDemoCommand(text,resolution.symbol.ticker));
       return;
     }
     if (resolution.status === 'ambiguous') {
       askForSymbol(sourceType, 'I found more than one possible stock: ' +
         resolution.candidates.map(candidate => candidate.ticker + ' (' + candidate.name + ')').join(', ') +
-        '. Reply with the exact NSE ticker to use. Nothing was run.');
+        '. Reply with the exact NSE ticker to use. Nothing was run.', asOf);
       return;
     }
-    askForSymbol(sourceType, 'Which stock should I test “' + selectBaseContext(sourceType)?.strategy.name + '” on? Reply with an NSE ticker such as RELIANCE. Nothing was run.');
+    askForSymbol(sourceType, 'Which stock should I test “' + selectBaseContext(sourceType)?.strategy.name + '” on? Reply with an NSE ticker such as RELIANCE. Nothing was run.', asOf);
   };
 
-  const handleAwaitingSymbol = (text: string): boolean => {
+  const handleAwaitingSymbol = (text: string, override?: string): boolean => {
     if (!awaitingSymbolFor) return false;
+    const {source, asOf} = awaitingSymbolFor;
+    const date = override ?? asOf;
+    if (date && source === 'screen') {
+      handleBacktestFollowUp(text, text, source, date);
+      return true;
+    }
     if (/\b(?:cancel|never\s+mind|stop|forget\s+it)\b/i.test(text) || /^(?:no|nope|nah)\b/i.test(text)) {
       setAwaitingSymbolFor(null);
       append('assistant', 'No backtest was prepared. Nothing was run.');
@@ -445,17 +598,17 @@ export const AiCopilotDock: React.FC<Props> = ({
     }
     const resolution = resolveStock(text, text, symbols);
     if (resolution.status === 'excluded') {
-      clarifyExcludedStock(awaitingSymbolFor);
+      clarifyExcludedStock(source, date);
       return true;
     }
     if (resolution.status === 'resolved') {
-      prepareReview(awaitingSymbolFor, resolution.symbol);
+      prepareReview(source, resolution.symbol, date);
       return true;
     }
     if (resolution.status === 'ambiguous') {
-      askForSymbol(awaitingSymbolFor, 'Which one did you mean? ' +
+      askForSymbol(source, 'Which one did you mean? ' +
         resolution.candidates.map(candidate => candidate.ticker + ' (' + candidate.name + ')').join(', ') +
-        '. Reply with the exact NSE ticker. Nothing was run.');
+        '. Reply with the exact NSE ticker. Nothing was run.', date);
       return true;
     }
     setAwaitingSymbolFor(null);
@@ -482,6 +635,7 @@ export const AiCopilotDock: React.FC<Props> = ({
         append('assistant', 'The backtest did not return a current validated result. No headline was shown and nothing was marked complete.');
         return;
       }
+      completedCutoff.current = review.sourceType === 'screen' ? undefined : review.asOf;
       setValidatedResult(outcome);
       reviewRef.current = null;
       setReview(null);
@@ -495,12 +649,19 @@ export const AiCopilotDock: React.FC<Props> = ({
     }
   };
 
+  useEffect(() => {
+    if (review && autoRun.current === review.id && demo && trustedDemo && localTools && reviewStatus === 'idle') {
+      autoRun.current = null; // consume once, including under React strict effects
+      void runReview();
+    }
+  });
+
   const cancelRun = () => {
     if (reviewStatus !== 'running') return;
     runGeneration.current++;
     onCancelResearch?.();
     setReviewStatus('cancelled');
-    append('assistant', 'Research cancelled. No result was applied or saved.');
+    append('assistant', 'Research cancelled. No completed result was added to this chat.');
   };
 
   const dismissReview = () => {
@@ -541,9 +702,83 @@ export const AiCopilotDock: React.FC<Props> = ({
     return false;
   };
 
+  const stageLocalDraft = (input:StrategyAST,summary:string,prior?:Proposal) => {
+    const candidate = snapshotStrategy(input);
+    const next = parseStrategyProposal({
+      schemaVersion:2,id:crypto.randomUUID(),status:'draft',createdAt:new Date().toISOString(),
+      originatingRevision:revision.current,method:'local_heuristic',provider:{name:'Visitor command',model:null,aiGenerated:false},
+      candidate,rationale:summary,
+      warnings:prior?.warnings ?? ['Review the changes before applying. No broker or trading action.'],
+      changes:[...(prior?.changes ?? []),summary],applied:false,executes:false,
+    });
+    setMemory(null); setRestored(false); setExpanded(false); setValidatedResult(null);
+    setProposal({...next,sourceSnapshot:JSON.stringify(strategy),validatedCandidate:next.candidate});
+    setScreenPlan(null); setScanResult(null); setScanError('');
+    setReview(null); setReviewStatus('idle'); setAwaitingSymbolFor(null);
+    setLastContext('draft'); setApplied(null);
+  };
+
   const submitText = async (raw: string) => {
     const text = raw.trim();
-    if (!text || loading || reviewStatus === 'running' || pendingApply.current) return;
+    if (!text || loading || reviewStatus === 'running' || pendingApply.current || (marketRequest.current && !marketRequest.current.signal.aborted)) return;
+    if (/\bsk-[a-zA-Z0-9_-]{8,}|\bBearer\s+\S+|\b(?:password|passphrase|api[_ -]?key)\s*[:=]/i.test(text)) {
+      setError('Remove credentials before asking a research question.');
+      return;
+    }
+    // View-only commands never pass filter text, screenshots or ambiguous chart
+    // instructions to a provider. No prior permission is inherited from a reply.
+    const correcting=chartCorrection.current;chartCorrection.current=false;
+    const journal=journalRequest(text);
+    const inBrowser={methodLabel:'In this browser · no AI call'};
+    if(journal){
+      setError('');
+      if('clarify' in journal)append('assistant',journal.clarify,inBrowser,true);
+      else if(!demo||!localTools||!journalView.current)append('assistant','The research journal is available only in the local demo with tools enabled. No records were read.',inBrowser,true);
+      else {
+        journalView.current.open(journal.filter);
+        append('assistant',journal.filter?'Filtered the research journal in this browser. The search text stays out of the chat.':'Opened the research journal in this browser.',inBrowser,true);
+      }
+      return;
+    }
+    const chart=chartRequest(text,dataMode==='real'?'observed':!demo||!localTools?'disabled':simulationLab&&sessionLab?'sessions':'demo',correcting);
+    if(chart){
+      setError('');
+      if('clarify' in chart){
+        chartCorrection.current=!!chart.retryInterval;
+        append('assistant',chart.clarify,inBrowser,true);
+      }else{
+        supersedeReview();setScannerReview(undefined);setAwaitingSymbolFor(null);
+        setChartTickers(undefined);setChartInterval(chart.interval);setChartOpen(true);
+        append('assistant','Opened chart review'+(chart.interval?' for '+chart.interval:'')+'. Choose your image and check the settings. No search has run.',inBrowser,true);
+      }
+      return;
+    }
+    const pendingDraft = proposal && proposal.id !== applied ? proposal : undefined;
+    const localDraft = pendingDraft?.method === 'local_heuristic' && !pendingDraft.provider.aiGenerated &&
+      pendingDraft.sourceSnapshot === snapshot && pendingDraft.originatingRevision === revision.current ? pendingDraft : undefined;
+    const editText = pendingDraft ? text.replace(/^(?:actually|correction|instead|no),\s*(?=(?:set|change|rename|add|switch)\s)/i,'') : text;
+    setScannerReview(undefined);
+    const baseDraft = localDraft?.validatedCandidate ?? strategy;
+    const edit = strategyWorkflow(editText,baseDraft,symbols,!!localDraft) ?? visitorRuleEdit(editText,baseDraft) ?? visitorControlEdit(editText,baseDraft) ?? visitorEdit(editText,baseDraft,symbols,!!localDraft);
+    // Preserve the compact tool's typed evidence for generic template lists when
+    // available. Exact saved records and revisions are always browser-local.
+    const localTemplateList = demo && localTools && /^(?:please )?(?:list|show(?: me)?) (?:the )?(?:(?:strategy|backtest) )?templates[.!?]?$/i.test(text);
+    const library = edit || localTemplateList ? null : visitorLibrary(text);
+    const comparison = edit || library ? null : visitorComparison(text);
+    const analytics = edit || library || comparison || /^(?:show|list|explain)(?: me)? (?:the |my )?(?:(?:builder|draft) )?costs[?.!]?$/i.test(text) ? null : visitorAnalytics(text);
+    const visitor:VisitorAction|null = edit || library ? null : comparison
+      ? ('clarify' in comparison ? {kind:'clarify',message:comparison.clarify} : {kind:'comparison',selection:comparison.selection})
+      : analytics
+      ? ('clarify' in analytics ? {kind:'clarify',message:analytics.clarify} : {kind:'analytics',selection:analytics.selection})
+      : parseVisitorAction(text);
+    if (visitor?.kind === 'new-chat') { clearConversation(); return; }
+    if (visitor?.kind === 'forget-context') { forgetContext(); return; }
+    if (visitor?.kind === 'restore-chat') {
+      if (archived.messages.length) restorePreviousConversation();
+      else append('assistant','There is no previous conversation stored in this browser.',{},true);
+      return;
+    }
+    setToolEvidence('');
     append('user', text);
     setError('');
     setApplyStatus('');
@@ -551,7 +786,388 @@ export const AiCopilotDock: React.FC<Props> = ({
     setClipboardStatus('');
     clipboardGeneration.current++;
 
-    const question = contextQuestion(text);
+    const local = {methodLabel:'In this browser · no AI call'};
+    if (library) {
+      append('assistant',library.message,local,true);
+      return;
+    }
+    const previousRead = marketRead.current;
+    const previousSide=previousRead?.startsWith('market_movers ')?marketSide.current:'both';
+    marketSide.current='both';
+    const previousScan = marketScan.current;
+    marketRead.current = undefined;
+    marketScan.current = null;
+    if (/^(?:help|show (?:chat )?commands|what can (?:you|i) do)\??$/i.test(text)) {
+      append('assistant',[
+        'Ask for one action at a time. Examples:',
+        '“Show my indicators” · “Add EMA(20) as demoEma” · “Add entry rule: close crosses above demoEma” · “Set allocation to 25%”.',
+        '“Open sector heatmap in Scanner for NIFTY IT” · “Open scanner calendar” · “Filter scanner trends to bullish”.',
+        '“Open the risk tab in Builder” · “Set slippage to 4 basis points” · “Apply this draft” · “Undo last change”.',
+        '“Save my strategy as Sandstone” · Load saved strategy "Sandstone" revision 1 · “Open my saved strategies”.',
+        '“Sort comparison by net return descending” · “Show comparison drawdown chart”. Use a full ID to inspect a row or say “Prepare a draft from comparison run” followed by its ID.',
+        demo ? '“Show demo option chain for TCS in Scanner” · “Select INFY for demo volume profile in Scanner”.' : '',
+        demo && localTools ? '“Refresh demo option chain for TCS in Scanner” · “Prefill demo GTT calculator for TCS in Scanner with capital 80000, risk 1.2%, reward 2.5R, trail 0.6%”. Preview is manual.' : '',
+        demo && localTools ? '“Prepare comparison stop-loss sweep” · “Prepare comparison rerun”. Check the baseline and confirm the batch in Compare.' : '',
+        '“List template categories” · “List saved strategies” · “Download saved strategy "Sandstone" revision 1 as JSON”.',
+        '“Show winning trades” · “Show fee explanations” · “Open the sensitivity grid” · “Save my last tested strategy as Cedar”.',
+        '“Backtest my strategy on TCS” · “Download my last run as JSON” · “Download the trades CSV” · “Compare my last two backtests”.',
+        '“Attach a chart” · “New chat” · “Forget context” · “Restore previous chat”.',
+        demo && localTools ? '“Attach a weekly chart” · “Open my research journal” · “Search my journal for TCS” · “Filter journal by 2026-07-15”.' : '',
+        demo && localTools ? 'Local generated tools: “How did TCS close?” · “Show NIFTY_50 top gainers” · “Scan NIFTY_50 for RSI below 30 on the daily timeframe.”'
+          : dataMode==='real' ? '“How did TCS close?” checks one observed instrument. “Compare my chart with TCS and INFY” allows a reviewed shortlist.' : '',
+      ].filter(Boolean).join('\n'),local,true);
+      return;
+    }
+    const comparisonDraft=comparisonDraftRequest(text);
+    if (comparisonDraft) {
+      supersedeReview();setAwaitingSymbolFor(null);
+      if ('clarify' in comparisonDraft) { append('assistant',comparisonDraft.clarify,local,true);return; }
+      if (pendingDraft) {append('assistant','Apply or dismiss the pending draft before preparing a comparison copy. Nothing changed.',local,true);return;}
+      const source=onComparisonDraft?.(comparisonDraft.runId);
+      if (!source || source.backtestId!==comparisonDraft.runId || !symbols.some(s=>s.id===source.symbol.id && s.ticker===source.symbol.ticker)) {
+        append('assistant','That exact compatible run is unavailable in the current comparison. Check the full run ID. Nothing changed.',local,true);
+        return;
+      }
+      try {
+        const description='Copy the tested strategy for '+source.symbol.ticker+' from comparison run '+source.backtestId+'.';
+        stageLocalDraft(source.strategy,description);
+        append('assistant',description+' Prepared for review only. Say “Apply this draft” to update Builder.',local);
+      } catch {append('assistant','The selected strategy could not be validated. Builder is unchanged.',local,true);}
+      return;
+    }
+    const scanner = visitorScanner(text);
+    if (scanner) {
+      supersedeReview(); setAwaitingSymbolFor(null);
+      if ('clarify' in scanner) { append('assistant',scanner.clarify,local,true); return; }
+      if (!onOpenScanner || dataMode === 'unknown') {
+        append('assistant','The scanner is unavailable until this workspace loads its instruments.',local,true);
+        return;
+      }
+      const command=scanner.selection;
+      const scope=applyVisitorScannerView(scannerScope,command);
+      if (dataMode==='real' && command.kind==='row') {
+        append('assistant','Choose the dated row in the observed scanner itself. Returning to chat releases its data; I won’t silently refetch an observed universe.',local,true);
+        return;
+      }
+      if (!demo && ['volume_profile','option_chain','gtt_bracket','basis_spreads','derivatives_oi'].includes(scope.tab)) {
+        append('assistant','That panel uses modeled demo data, not observed derivatives or trading data. No price request was made.',local,true);
+        return;
+      }
+      if (command.kind==='view' && command.modelSymbol) {
+        if (!demo || scannerScope.date) {
+          append('assistant',demo ? 'That demo panel is latest-only. Ask “Reset scanner to latest available cutoff” first. No requests made.'
+            : 'Modeled panels are for the demo only. No requests made.',local,true);
+          return;
+        }
+        if (command.modelRefresh || command.modelPrefill) {
+          if (!localTools) {
+            append('assistant','Refreshing or prefilling a model by chat requires local demo tools. Nothing was requested.',local,true);
+            return;
+          }
+          onOpenScanner(command);
+          append('assistant',command.modelPrefill
+            ? 'Prefilled the demo calculator for '+command.modelSymbol.ticker+'. Check the side and inputs, then preview manually. Nothing was calculated or placed.'
+            : 'Requested a refresh of the demo '+SCANNER_TABS[scope.tab]+' for '+command.modelSymbol.ticker+'. This is hypothetical, not live data.',local,true);
+          return;
+        }
+        onOpenScanner(command);
+        append('assistant','Opened the modeled '+SCANNER_TABS[scope.tab]+' for '+command.modelSymbol.ticker+'. This is a hypothetical demo only.',local,true);
+        return;
+      }
+      const description=SCANNER_TABS[scope.tab]+' · '+scope.universe+' · '+(scope.date?'through '+scope.date:'latest available session');
+      if (!demo || scope.tab==='strategy_matches' && (!trustedDemo || !localTools) && command.kind!=='row') {
+        setScannerReview({command,description,mode:dataMode,draft:snapshot});
+        append('assistant',description+'. Review the scope below before loading this screen.',local,true);
+        return;
+      }
+      onOpenScanner(command);
+      append('assistant',command.kind==='row'?'Requested a review of a row from the loaded scanner. No backtest has started.':'Opened the generated scanner: '+description+'.',local,true);
+      return;
+    }
+    const inspect = /^(?:show|list|explain)(?: me)? (?:the |my )?(?:(builder|draft) )?(indicators|entry rules|exit rules|rules|costs|sizing|risk settings)[?.!]?$/i.exec(text);
+    if (inspect) {
+      const which=inspect[1]?.toLowerCase(),pending=which==='builder'?undefined:pendingDraft;
+      if (which==='draft' && !pending) {append('assistant','There is no pending draft to inspect.',local,true);return;}
+      const input=pending?.validatedCandidate??strategy, part=inspect[2].toLowerCase();
+      const title=(pending?'Pending draft':'Builder')+' · '+input.name;
+      const detail:string[]=[];
+      if (part==='indicators') {
+        for (const item of input.indicators) detail.push(item.id+' · '+item.type+' · '+Object.entries(item.params).map(([key,v])=>key+' '+v).join(', '));
+      } else if (part.endsWith('rules')) {
+        for (const side of ['entry','exit'] as const) {
+          if (part==='rules'||part.startsWith(side)) input.rules[side].forEach((rule,i)=>detail.push(side+' '+(i+1)+': '+renderRuleInPlainLanguage(rule,input.indicators)));
+        }
+      } else if (part==='costs') {
+        detail.push('Slippage '+input.costs.slippageBps+' bps and ₹'+input.costs.brokerageFlat+' flat brokerage per fill. Illustrative fees: '+(input.costs.applyIndianTaxes?'on':'off')+'.');
+      } else {
+        detail.push(describeStrategy(input,'Risk settings',symbols.find(row=>row.id===input.universe.symbolId)?.ticker));
+        const sizing=input.risk.positionSizing;
+        detail.push(sizing.type==='fixedQty'?'Fixed quantity '+sizing.quantity:sizing.type==='fixedFraction'?'Allocation '+Number((sizing.fraction!*100).toFixed(4))+'%':'Risk per trade '+Number((sizing.riskPerTrade!*100).toFixed(4))+'%');
+      }
+      append('assistant',(title+'\n'+(detail.join('\n')||'None configured.')).slice(0,6000),local,true);
+      return;
+    }
+    if (/^(?:scan|sweep|screen)\b.*\b(?:catalog|exchange|whole|full)\b.*\b(?:live|refresh|re-?check)\b/i.test(text)) {
+      append('assistant','A current catalog sweep followed by live refresh is not enabled. The staged local demo cannot verify actual quotes. No substitute screen was run.',local,true);
+      return;
+    }
+    if (/^(?:which|what)\b.*52[- ]week (?:high|low)s?\b.*(?:this week|today)[?.!]?$/i.test(text)) {
+      append('assistant','Which universe and completed session should I use? Try “Open 52-week lows in Scanner for NIFTY_50 through 2026-07-15”. The radar is a dated snapshot, not an entire week.',local,true);
+      return;
+    }
+    const supertrend = /^backtest (?:the )?supertrend template on ([a-zA-Z0-9&_-]+) for (\d{4})[.!]?$/i.exec(text);
+    if (supertrend) {
+      append('assistant','Two templates use Supertrend: “Supertrend Trend Surfer” and “Reliance Supertrend + EMA + Volume Expansion”. Specify the intended template and dates, for example “Backtest supertrend_trend_following on '+supertrend[1].toUpperCase()+' from '+supertrend[2]+'-01-01 to '+supertrend[2]+'-12-31”. Nothing was run.',local,true);
+      return;
+    }
+    if (visitor) {
+      if (visitor.kind === 'comparison' && visitor.selection.operation === 'batch') {
+        if (!demo || !localTools || pendingDraft || reviewStatus === 'idle' && review) {
+          append('assistant',!demo || !localTools ? 'Comparison batches by chat require local generated data. No jobs were started.'
+            : 'Finish or dismiss the pending draft or review before preparing a comparison batch. Nothing was run.',local,true);
+          return;
+        }
+      }
+      if (visitor.kind === 'apply-draft') {
+        if (!proposal || !onApplyVariation || applied === proposal.id) append('assistant','There is no current draft to apply. Prepare a fresh change first.',local,true);
+        else { supersedeReview(); await apply(); }
+        return;
+      }
+      if (visitor.kind === 'clarify') { append('assistant',visitor.message,local,true); return; }
+      supersedeReview();
+      setAwaitingSymbolFor(null);
+      // A successful Builder replacement invalidates its draft in the snapshot effect.
+      // Read-only navigation, lookups, exports and refused actions must retain pending edits.
+      const current = ++generation.current;
+      setLoading(true);
+      try {
+        const response = await onVisitorAction?.(visitor);
+        if (current === generation.current) append('assistant',response ?? 'This action is unavailable in this view.',local,true);
+      } catch {
+        if (current === generation.current) append('assistant','That action was not confirmed. Check your latest draft, the saved revision and this browser’s storage permissions.',local,true);
+      } finally {
+        if (current === generation.current) setLoading(false);
+      }
+      return;
+    }
+
+    const ordinal = /^(?:please )?backtest (?:the )?(first|second|third|fourth|fifth|[1-9]\d?(?:st|nd|rd|th)?) (?:match|result)[.!]?$/i.exec(text);
+    if (ordinal && previousScan) {
+      supersedeReview();
+      const word = ordinal[1].toLowerCase();
+      const n = /^\d/.test(word) ? Number.parseInt(word,10)-1 : ['first','second','third','fourth','fifth'].indexOf(word);
+      const row = previousScan.rows[n];
+      const target = row && symbols.find(s => s.id === row.symbolId && s.ticker === row.ticker);
+      if (!row || !target || !demo || !localTools) {
+        append('assistant','That match is not available from this screen. Nothing was run.',local,true);
+      } else if (row.source !== 'DETERMINISTIC_DEMO_V1') {
+        append('assistant','That match uses a staged overlay. A standard Builder run cannot reproduce its dataset, so nothing was run.',local,true);
+      } else {
+        if (pendingDraft && JSON.stringify(previousScan.strategy) !== JSON.stringify(pendingDraft.validatedCandidate)) {
+          append('assistant','That screen uses different rules from your pending draft. Apply or dismiss the draft before reusing the screen.',local,true);
+          return;
+        }
+        const candidate = snapshotStrategy(previousScan.strategy,target.id);
+        stageLocalDraft(candidate,'Reused the exact scan rules, exits, risk and costs for match '+(n+1)+', '+target.ticker+'.');
+        prepareReview('draft',target,row.through,false,candidate);
+      }
+      return;
+    }
+    // Never silently reinterpret an incomplete scan handoff as a Builder run.
+    if (/\b(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+(?:match|result)\b/i.test(text)
+      && /backtest/i.test(text) && !screenDefinition) {
+      supersedeReview();
+      append('assistant','Run a fresh screen, then ask to backtest one numbered match. Nothing was run.',local,true);
+      return;
+    }
+    if (/^(?:please )?(?:re-?simulate (?:the )?(?:completed|last) backtest(?: exactly)?|rerun (?:my |the )?last backtest(?: exactly)?)[.!]?$/i.test(text)) {
+      supersedeReview();
+      if (!demo || !localTools || !trustedDemo) {
+        append('assistant','To replay without an extra review, enable generated runs in a local demo. Otherwise open Analytics and choose Re-Simulate. No run was started.',local,true);
+        return;
+      }
+      const held = ++generation.current;
+      setLoading(true);
+      try {
+        const replay = await onVisitorAction?.({kind:'replay'});
+        if (held === generation.current) append('assistant',replay ?? 'Replay unavailable.',local,true);
+      } catch {
+        if (held === generation.current) append('assistant','The replay did not return a verified result.',local,true);
+      } finally { if (held === generation.current) setLoading(false); }
+      return;
+    }
+    if (dataMode === 'real' && /\b(?:close|closing price)\b/i.test(text)) {
+      const held = ++generation.current;
+      abort.current?.abort();
+      const controller = new AbortController();
+      abort.current = controller;
+      setLoading(true);
+      try {
+        const close = await visitorClose(text,symbols,controller.signal);
+        if (held !== generation.current || controller.signal.aborted) return;
+        if (close) {
+          supersedeReview();
+          append('assistant',close.message,{methodLabel:'Verified close lookup · '+close.source,warnings:close.warnings},true);
+          return;
+        }
+      } catch {
+        if (held === generation.current && !controller.signal.aborted) append('assistant','I could not verify that close. No substitute price was used.',local,true);
+        return;
+      } finally { if (held === generation.current) setLoading(false); }
+    }
+    const draftScan = /^(?:please )?scan (?:this|the|my) draft (?:on|across|in) (NIFTY[ _]50|NIFTY[ _]IT|BANK[ _]NIFTY|NSE|ALL)(?: (?:on|through) (\d{4}-\d{2}-\d{2}))?[.!]?$/i.exec(text);
+    if (draftScan && (!proposal || proposal.sourceSnapshot !== snapshot || !demo || !localTools || !trustedDemo)) {
+      append('assistant',!proposal || proposal.sourceSnapshot !== snapshot
+        ? 'Prepare a current draft before screening it. No scan was run.'
+        : 'This command needs the local demo and generated-run permission in Request options. No scan or AI call was made.',local,true);
+      return;
+    }
+    if (!draftScan && /\bscan (?:this|the|my) draft\b/i.test(text)) {
+      append('assistant','Use one explicit scope, such as “Scan this draft on NIFTY_50 on 2026-07-15”. Nothing was run.',local,true);
+      return;
+    }
+    const marketText=text.replace(/^\/market\s*/i,'');
+    const explicit=/^\/market(?:\s|$)/i.test(text);
+    if (blockConditionalJob(marketText) && !review && !edit) {
+      append('assistant','No job was started. I won’t run a conditional or negated request.',local,true);
+      return;
+    }
+    const typed = draftScan && proposal
+      ? {request:'market_scan '+JSON.stringify({strategy:proposal.validatedCandidate,universe:draftScan[1].toUpperCase().replace(' ','_'),date:draftScan[2],limit:10})}
+      : visitorIntent(text,previousRead);
+    if(!typed && /^same request (?:for|on)\b/i.test(marketText)){
+      append('assistant','There is no verified lookup to reuse. Please give the ticker or group and the full date and count.',local,true);
+      return;
+    }
+    if (typed && 'request' in typed && typed.request.length > 4000) {
+      append('assistant','That definition is too long for the compact tool. Use the full Builder and Market Scanner instead.',local,true);
+      return;
+    }
+    if (typed && 'clarify' in typed) { append('assistant',typed.clarify,local,true); return; }
+    if (typed && (!demo || !localTools)) {
+      append('assistant',typed.request.startsWith('market_quote ')
+        ? 'Live broker quotes are unavailable here. A verified daily close is not a live price.'
+        : 'This research tool requires the separate local generated-data workspace. No AI or data provider was queried. Open Market Scanner for the configured data source.',local,true);
+      return;
+    }
+    if (edit) {
+      supersedeReview();
+      if (pendingDraft && (!localDraft || localDraft.changes.length >= 12)) {
+        append('assistant','Apply or dismiss the current draft before adding another local change. I did not merge it with this request.',local,true);
+        return;
+      }
+      if ('clarify' in edit) {
+        append('assistant',edit.clarify+(localDraft?' Your earlier draft is still pending.':''),local,true);
+        return;
+      }
+      try {
+        stageLocalDraft(edit.next,edit.summary,localDraft);
+        append('assistant',edit.summary+(localDraft?' Updated the existing draft.':' Prepared for review.')+' Say “Apply this draft” to change Builder.',local);
+      } catch { append('assistant','This proposed change failed validation. Builder is unchanged.',local,true); }
+      return;
+    }
+    if (/^(?:do not|don['’]t|never|cancel|stop) (?:set|change|rename|add|apply|save|load|switch|restore|duplicate|remove|delete|run|replay)\b/i.test(text) &&
+      /\b(?:draft|builder|strategy|slippage|brokerage|stop loss|fee|indicator|rsi|library)\b/i.test(text) && !review) {
+      append('assistant','No change made.'+(pendingDraft?' Review or dismiss the earlier draft separately.':''),local,true);
+      return;
+    }
+    if (pendingDraft && /^(?:please )?(?:set|change|update|adjust|add|remove|enable|disable|rename|make) .*(?:stop loss|take profit|trailing stop|slippage|brokerage|fees?|indicator|entry rule|exit rule|sizing|quantity|allocation)\b/i.test(text)) {
+      supersedeReview();
+      append('assistant','That edit cannot be combined safely. Apply or dismiss the earlier draft first. Nothing changed or went to AI.',local,true);
+      return;
+    }
+    const compareTickers = /^(?:please )?compare (?:a |this |my )?chart (?:with|against|on) (.{1,150})[.!]?$/i.exec(text);
+    if (compareTickers) {
+      const names=compareTickers[1].replace(/[.!]$/,'').replace(/ (?:and|&) /i,', ').toUpperCase().split(',').map(value=>value.trim());
+      if (dataMode!=='real' || names.length>3 || names.some(name=>! /^(?:(?:NSE|BSE):)?[A-Z0-9][A-Z0-9&._-]{0,35}$/.test(name))) {
+        append('assistant',demo?'The selected-stock comparison needs observed data. Choose “Attach chart” for the separate generated search.'
+          :'Name one to three exact tickers, separated by commas. No data was requested.',local,true);
+        return;
+      }
+      supersedeReview();setChartInterval(undefined);setChartTickers(names.join(', '));setChartOpen(true);return;
+    }
+    if (typed || /^\/market(?:\s|$)/i.test(text)) {
+      // An evidence lookup is not permission to discard an unapplied draft.
+      supersedeReview();
+      setAwaitingSymbolFor(null);
+      // An AI opt-in is separate from the recent-turn sharing opt-in.
+      // Preserve past fields locally unless that second choice is enabled.
+      const resolved = checkedIntent(typed);
+      const standalone=checkedIntent(visitorIntent(text));
+      const inherited=resolved && JSON.stringify(resolved)!==JSON.stringify(standalone);
+      const privateRead=privateAI && privateAvailable && (!inherited || shareTurns) ? readSentence(resolved) : undefined;
+      const direct=typed?.request ?? marketText;
+      const request=privateRead ?? (explicit && !inherited ? marketText : direct);
+      if (!request) {
+        append('assistant','Choose a research tool in this chat, or try /market market_status {}.',{},true);
+        return;
+      }
+      const owned = ++generation.current;
+      abort.current?.abort();
+      const controller = new AbortController();
+      abort.current = controller;
+      marketRequest.current = controller;
+      setLoading(true);
+      try {
+        if (!demo || (!localTools && !(await checkPrivateChat()))) {
+          if (!controller.signal.aborted) append('assistant','Market tools require the isolated local demo. Nothing was sent to an AI provider.',{},true);
+          return;
+        }
+        if (/^market_backtest\b/i.test(request)) { onCompactBacktest?.(); setValidatedResult(null); completedCutoff.current = undefined; }
+        const data = await requestMarketTool(request, trustedDemo, controller.signal,
+          privateAI && privateAvailable ? passphrase.current?.value ?? '' : undefined);
+        if (generation.current !== owned || controller.signal.aborted) return;
+        const result = data.result;
+        const ev = result?.evidence;
+        if (result?.tool === 'market_backtest') { onCompactBacktest?.(); setValidatedResult(null); completedCutoff.current = undefined; }
+        const verified=typed?.request ?? (data.method==='direct'?request:undefined);
+        const ranking=formatMoverResult(text,result,verified,previousSide);
+        if (ranking && !ranking.includes('Breadth:')) {
+          append('assistant',ranking,{methodLabel:'No validated ranking'},true); return;
+        }
+        if (data.status === 'ok' && result) {
+          if (result.tool === 'market_scan' && ev?.mode === 'demo') {
+            const checked = scanHandoff.safeParse(result.data);
+            if (checked.success) marketScan.current = checked.data;
+          } else if (result.tool !== 'market_backtest' && verified?.startsWith(result.tool+' ')) {
+            marketRead.current=verified;
+            if (result.tool==='market_movers')marketSide.current=moverSide(text,previousSide);
+          }
+        }
+        if (result) {
+          setJournalDirection(result.tool==='market_movers'?marketSide.current:'both');
+          setToolEvidence(JSON.stringify(result,null,2));
+        }
+        const label = result ? [
+          result.tool, data.method === 'direct' ? 'Direct local tool' : 'Native OpenRouter selection',
+          ev?.mode === 'demo' ? 'Generated demo' : undefined, ev?.source, ev?.asOf && 'As of ' + ev.asOf,
+        ].filter(Boolean).join(' · ') : 'No research result';
+        const handoff = marketScan.current?.rows.length ? ' Say “Backtest the first match” to inspect its rules and cutoff.' : '';
+        append('assistant',((ranking ?? data.message) + handoff).slice(0,6000),{methodLabel:label.slice(0,300),warnings:ev?.warnings},true);
+      } catch (err) {
+        if (generation.current !== owned || controller.signal.aborted) return;
+        append('assistant',err instanceof ApiError ? err.message : 'No verified tool response. Nothing was retried.',{},true);
+      } finally {
+        if (marketRequest.current === controller) marketRequest.current = null;
+        if (generation.current === owned) setLoading(false);
+      }
+      return;
+    }
+    const cutoff = reviewCutoff(text);
+    const intent = parseBacktestIntent(cutoff.command);
+    const question = contextQuestion(cutoff.command);
+    if (cutoff.invalid && (intent.kind === 'workspace' || intent.kind === 'backtest'
+      || question?.kind === 'switch' || awaitingSymbolFor || /^(?:same (?:for|on)|switch to)\b/i.test(text))) {
+      supersedeReview();
+      setAwaitingSymbolFor(null);
+      append('assistant', 'Use one valid cutoff, for example “Backtest my strategy on TCS through 2026-07-15”. No review was prepared and nothing was run.');
+      return;
+    }
+    if (review && /^(?:not|no|except|exclude|skip|avoid)\s+[a-z0-9&.-]+\s*(?:,|instead|use|$)/i.test(text)) {
+      supersedeReview();
+      clarifyExcludedStock(review.sourceType, review.sourceType === 'screen' ? undefined : cutoff.asOf ?? review.asOf);
+      return;
+    }
     if (question) {
       const local = { methodLabel: 'From this workspace · no AI call' };
       if (question.kind === 'summary') {
@@ -584,7 +1200,9 @@ export const AiCopilotDock: React.FC<Props> = ({
       } else if (question.kind === 'trades') {
         append('assistant', explainTrades(validatedResult), local);
       } else if (activeMemory || proposal || lastContext === 'workspace') {
-        handleBacktestFollowUp(text, question.query);
+        const previous = review?.sourceType === 'screen' ? undefined
+          : review?.asOf ?? (validatedResult ? completedCutoff.current : undefined);
+        handleBacktestFollowUp(cutoff.command, question.query, currentBaseType(), cutoff.asOf ?? previous);
       } else {
         append('assistant', 'No confirmed screen or draft is active. Ask “Backtest my strategy on TCS” to review the builder, or start a new screen.', local);
       }
@@ -592,18 +1210,18 @@ export const AiCopilotDock: React.FC<Props> = ({
     }
     const reply = classifyReviewReply(text);
     if (handleApproval(reply, text)) return;
-    const intent = parseBacktestIntent(text);
     if (intent.kind === 'negated') {
       append('assistant', 'Nothing was run. A negative instruction is never treated as approval.');
       return;
     }
     if (intent.kind === 'workspace') {
-      handleBacktestFollowUp(text, intent.stockQuery, 'workspace');
+      handleBacktestFollowUp(cutoff.command, intent.stockQuery, 'workspace', cutoff.asOf);
       return;
     }
-    if (intent.kind === 'none' && handleAwaitingSymbol(text)) return;
+    if (intent.kind === 'none' && handleAwaitingSymbol(cutoff.command, cutoff.asOf)) return;
     if (intent.kind === 'backtest') {
-      handleBacktestFollowUp(text, intent.stockQuery);
+      const builder = /^(?:please\s+)?backtest\s+my\s+strategy\b/i.test(cutoff.command);
+      handleBacktestFollowUp(cutoff.command, intent.stockQuery, builder ? 'workspace' : currentBaseType(), cutoff.asOf);
       return;
     }
 
@@ -611,6 +1229,11 @@ export const AiCopilotDock: React.FC<Props> = ({
     // request can never leave an obsolete review available for approval.
     supersedeReview();
 
+    if (/^(?:please )?(?:open|download|upload|export|import|rename|replace|restore|save|delete|duplicate|copy|trash|apply|move|undo|load|re-?simulate|rerun)\b/i.test(text) &&
+      /\b(?:builder|strategy|strategies|file|import|library|template|market watch|market scanner|analytics|trades|csv|json|ledger|run|draft|copy|chat|report|backtest|results|history)\b/i.test(text)) {
+      append('assistant','That exact action is not supported in chat. Use Builder, My Strategies or Analytics to review it. Nothing was changed or sent to AI.',local,true);
+      return;
+    }
     let current: StrategyAST;
     try { current = snapshotStrategy(strategy); } catch (caught) { setError((caught as Error).message); return; }
     const sourceSnapshot = JSON.stringify(strategy);
@@ -629,15 +1252,21 @@ export const AiCopilotDock: React.FC<Props> = ({
         currentStrategy: current,
         originatingRevision,
         allowLocalFallback: allowLocal,
-        history: shareTurns ? turns.current : [],
-        ...(shareContext && activeMemory && !savedScreenOnly ? { screenContext: {
+        history: shareTurns && !privateLocked ? turns.current : [],
+        ...(shareContext && !privateLocked && activeMemory && !savedScreenOnly ? { screenContext: {
           strategy: activeMemory.strategy, universe: activeMemory.universe,
           mode: activeMemory.mode, asOf: activeMemory.asOf, focusSymbolId: focusedSymbol?.id,
         } } : {}),
-      }, controller.signal);
+      }, controller.signal, privateAI && privateAvailable ? passphrase.current?.value ?? '' : undefined);
       if (generation.current !== owned) return;
       if (data.originatingRevision !== originatingRevision) throw new Error('This research response is stale.');
-      if (shareTurns && turns.current === sharedWindow && data.method !== 'unavailable') {
+      if (pendingDraft && (data.kind === 'proposal' || data.kind === 'screen')) {
+        append('assistant','A new proposal or screen would replace your pending draft. Apply or dismiss that draft, then ask again. No change or scan was made.',local,true);
+        return;
+      }
+      if (shareTurns && !privateLocked && turns.current === sharedWindow
+        && data.provider.name !== 'get_research_context'
+        && (privateAI ? data.method === 'external_ai' : data.method !== 'unavailable')) {
         turns.current = [
           ...turns.current.slice(-6),
           { role: 'user', text: text.slice(0, 1000) },
@@ -647,8 +1276,8 @@ export const AiCopilotDock: React.FC<Props> = ({
       append('assistant', data.message, {
         methodLabel: methodLabel(data.method, data.provider),
         warnings: data.warnings,
-      });
-      if (data.method === 'unavailable') setError(data.message);
+      }, data.kind === 'conversation');
+      if (data.method === 'unavailable' && !data.message.startsWith('Private AI is locked.')) setError(data.message);
 
       if (data.kind === 'proposal' || data.kind === 'screen') {
         setMemory(null);
@@ -824,7 +1453,7 @@ export const AiCopilotDock: React.FC<Props> = ({
         {expanded && activeMemory && (
           <section aria-label="Remembered rules" className="max-h-[30vh] overflow-y-auto border-b border-white/10 px-5 py-3 text-sm">
             <p className="whitespace-pre-line">{describeScreen(activeMemory)}</p>
-            <p className="mt-2 text-xs">Source: {activeMemory.method === 'external_ai' ? 'AI-assisted rule plan' : 'Built-in rules, not AI'}. No quotes, results or approvals are restored. Forget context removes the remembered rules and stock, not your messages or saved strategies.</p>
+            <p className="mt-2 text-xs">Source: {activeMemory.method === 'external_ai' ? 'AI-assisted rule plan' : 'Built-in rules, not AI'}. No quotes, results or approvals are restored. Forget context removes the remembered rules and stock, not your messages, journal entries or saved strategies.</p>
           </section>
         )}
         {memory && !activeMemory && <p role="status" className="px-4 py-2 text-xs text-amber-200">
@@ -856,6 +1485,12 @@ export const AiCopilotDock: React.FC<Props> = ({
                 <p className="text-[11px] uppercase tracking-wide text-neutral-500">Stragy</p>
                 <div className="text-sm leading-7 text-neutral-200 whitespace-pre-wrap break-words">{message.text}</div>
                 {message.methodLabel && <p className="text-[11px] text-neutral-500">{message.methodLabel}</p>}
+                {message === messages.at(-1) && toolEvidence && (
+                  <details className="text-xs text-neutral-400">
+                    <summary className="cursor-pointer text-sky-200">View tool data and source</summary>
+                    <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded bg-neutral-900 p-3">{toolEvidence}</pre>
+                  </details>
+                )}
                 {message.warnings && message.warnings.length > 0 && (
                   <details className="text-[11px] text-neutral-500">
                     <summary className="cursor-pointer">Warnings ({message.warnings.length})</summary>
@@ -903,11 +1538,12 @@ export const AiCopilotDock: React.FC<Props> = ({
                   <p className="mt-1 text-xs text-neutral-400">
                     {proposal.provider.aiGenerated
                       ? 'AI-generated via ' + proposal.provider.name + (proposal.provider.model ? ' / ' + proposal.provider.model : '') + '. The rules were schema-validated, not performance-verified.'
+                      : proposal.provider.name==='Visitor command' ? 'Local draft from your reviewed selection · not AI. Builder is unchanged.'
                       : 'Local keyword rules · not AI. Only explicit edits found in your text are proposed.'}
                   </p>
                 </header>
                 <div>
-                  <h4 className="text-xs font-medium uppercase tracking-wide text-neutral-500">Changes</h4>
+                  <h4 className="text-xs font-medium uppercase tracking-wide text-neutral-500">{proposal.changes.length>1 && proposal.provider.name==='Visitor command' ? 'Draft edits in order · later values replace earlier ones' : 'Changes'}</h4>
                   <ul className="mt-1 list-disc space-y-1 pl-4 text-sm text-neutral-300">
                     {proposal.changes.length ? proposal.changes.map((change, index) => <li key={index}>{change}</li>) : <li>No parameter changes proposed.</li>}
                   </ul>
@@ -919,7 +1555,10 @@ export const AiCopilotDock: React.FC<Props> = ({
                   </ul>
                   <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-black/20 p-2">{JSON.stringify(proposal.validatedCandidate, null, 2)}</pre>
                 </details>
-                <p className="text-xs text-neutral-500">Apply changes the workspace draft only. Prepare a separate backtest review to run it. Nothing is saved automatically.</p>
+                <p className="text-xs leading-5 text-neutral-300">
+                  {demo && localTools ? 'The journal automatically saves a snapshot in this browser after display, if space allows.' : 'Journal autosave is off here.'}
+                  {' '}Apply draft updates Builder, which saves locally.{onSaveStrategy ? ' Save to My Strategies makes a separate copy. Neither starts a backtest.' : ' Applying does not start a backtest.'}
+                </p>
                 <div className="flex flex-wrap gap-2">
                   <button
                     className="rounded-lg bg-sky-200 px-3.5 py-2 text-sm font-semibold text-[#101012] hover:bg-sky-100 disabled:opacity-40"
@@ -957,7 +1596,7 @@ export const AiCopilotDock: React.FC<Props> = ({
               </article>
             )}
 
-            {validatedResult && <BacktestResultCard key={validatedResult.backtestId} result={validatedResult}
+            {validatedResult && <BacktestResultCard key={validatedResult.backtestId} result={validatedResult} journalEnabled={demo && localTools}
               onOpenDetails={onOpenDetails ? () => onOpenDetails(validatedResult) : undefined}
               onSaveStrategy={onSaveStrategy} />}
             <div ref={endRef} />
@@ -973,6 +1612,57 @@ export const AiCopilotDock: React.FC<Props> = ({
             {loading && !scanPending && <p role="status" className="text-xs text-neutral-400">Preparing a response with validated tools…</p>}
             {reviewStatus === 'running' && <p role="status" className="text-xs text-neutral-400">Backtest running on the reviewed assumptions…</p>}
 
+            <ResearchJournal view={journalView} direction={journalDirection} enabled={demo && localTools} proposal={proposal} scan={scanResult} run={validatedResult} toolEvidence={toolEvidence} symbols={symbols} chart={journalChart} />
+            {((demo && localTools) || dataMode === 'real') && <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-neutral-400">
+              <button type="button" disabled={busy} onClick={()=>{supersedeReview();chartCorrection.current=false;setChartInterval(undefined);setChartTickers(undefined);setChartOpen(true);}} className="rounded-lg border border-sky-400/25 bg-sky-200/5 px-2 py-1 text-sky-200">Attach chart</button>
+              {chartOpen&&<ChartMatcher requestedInterval={chartInterval} calendarLab={demo&&localTools&&simulationLab&&sessionLab&&calendarLab} sessionLab={demo&&localTools&&simulationLab&&sessionLab} eventsLab={simulationLab&&eventsLab} historyLab={simulationLab&&historyLab} simulationLab={demo&&localTools&&simulationLab} onJournal={setJournalChart} strategy={strategy} symbols={symbols} initialTickers={chartTickers} onDraft={(candidate,summary)=>{
+                setChartOpen(false);
+                if (proposal && proposal.id !== applied) {
+                  append('assistant','A chart entry would replace your pending draft. Apply or dismiss it first. No changes were made.',{},true);
+                  return;
+                }
+                try {
+                  stageLocalDraft(candidate,summary);
+                  append('assistant','Prepared an editable draft using the two moves you selected. Builder is unchanged.' +
+                    (demo && localTools ? ' To screen it, say “Scan this draft on NIFTY_50”.' : ''),
+                    {methodLabel:'Reviewed visual proxy · in this browser · no AI call'});
+                } catch { append('assistant','This definition did not validate. Builder is unchanged.',{},true); }
+              }} observed={dataMode === 'real' ? recentRuns : undefined} onClose={summary=>{
+                setChartOpen(false);
+                if(summary)append('assistant',summary,{methodLabel:'Local visual similarity · generated data only'},true);
+              }} onReview={(id,through)=>{
+                setChartOpen(false);
+                const symbol=symbols.find(s=>s.id===id);
+                if(symbol)prepareReview('workspace',symbol,through);
+                else append('assistant','The selected instrument is not listed in Builder. No run was started.',{},true);
+              }}/>}
+              <button type="button" disabled={busy} onClick={()=>void submitText('Show chat commands')} className="rounded-lg px-2 py-1 text-neutral-300 underline">Chat commands</button>
+              {dataMode === 'real' ? <span>Loaded runs or 1–3 selected stocks</span> : <>
+              <select aria-label="Research tools" disabled={busy} value="" className="max-w-full rounded border border-white/10 bg-neutral-900 px-2 py-1 text-sky-200"
+                onChange={event => {
+                  const key = event.target.value as keyof typeof examples;
+                  if (Object.hasOwn(examples,key)) {
+                    setPrompt('/market ' + key + ' ' + JSON.stringify(examples[key][1]));
+                    document.getElementById('copilot-prompt')?.focus();
+                  }
+                }}>
+                <option disabled value="">12 research tools</option>
+                {Object.entries(examples).map(([key,[label]]) => <option key={key} value={key}>{label}</option>)}
+              </select>
+              <span>{trustedDemo ? 'Demo runs on · no orders' : 'Edit an example before sending'}</span></>}
+            </div>}
+            {scannerReview && <section aria-label="Review scanner request" className="rounded-xl border border-amber-300/30 bg-amber-200/5 p-3 text-xs leading-5 text-neutral-200">
+              <strong>{scannerReview.description}</strong>
+              <p>{scannerReview.mode==='real'
+                ? 'This opens the observed scanner. Its normal data request may cover many stocks in the selected universe, not a three-stock shortlist.'
+                : 'This evaluates the current Builder strategy on the selected generated universe.'} No order or AI call.</p>
+              <button type="button" disabled={busy} className="mr-3 rounded-lg border border-amber-200/40 px-3 py-1" onClick={()=>{
+                setScannerReview(undefined);
+                if (scannerReview.draft===snapshot && scannerReview.mode===dataMode) onOpenScanner?.(scannerReview.command);
+                else append('assistant','The workspace changed. Request a fresh scanner review.',{},true);
+              }}>Load {scannerReview.mode==='real'?'observed':'generated'} scanner</button>
+              <button type="button" className="underline" onClick={()=>setScannerReview(undefined)}>Cancel</button>
+            </section>}
             <form onSubmit={send}>
               <label htmlFor="copilot-prompt" className="sr-only">Research request</label>
               <div className="rounded-2xl border border-white/12 bg-[#18181b] px-3 py-2 shadow-lg shadow-black/20 transition focus-within:border-sky-300/50">
@@ -991,19 +1681,38 @@ export const AiCopilotDock: React.FC<Props> = ({
                 />
                 <div className="flex items-center justify-between gap-2">
                   <details className="relative text-[11px] text-neutral-500">
-                    <summary className="cursor-pointer select-none rounded px-1 py-1 hover:text-neutral-300">Request options</summary>
+                    <summary onClick={() => { if (!privateAI) void checkPrivateChat(); }} className="cursor-pointer select-none rounded px-1 py-1 hover:text-neutral-300">Request options</summary>
                     <div className="absolute bottom-full left-0 z-10 mb-2 max-h-[45vh] w-64 overflow-y-auto rounded-xl border border-white/10 bg-[#1d1d20] p-3 shadow-xl">
-                      <p className="mb-2 text-xs text-neutral-300">If external AI is configured, it can receive your request and current strategy. Extra context is optional.</p>
+                      {demo && localTools && <div className="mb-3 space-y-1 text-xs text-neutral-200">
+                        <label className="flex gap-2">
+                          <input type="checkbox" checked={trustedDemo} disabled={busy} onChange={event => setTrustedDemo(event.target.checked)} />
+                          Run generated scans and backtests immediately
+                        </label>
+                        <p className="text-neutral-400">This chat only. No orders. Use /market with a tool name for local research, or plain English with private AI.</p>
+                      </div>}
+                      {privateAvailable && <div className="mb-3 text-xs text-neutral-200">
+                        <label className="flex gap-2">
+                          <input type="checkbox" checked={privateAI} onChange={event => togglePrivateAI(event.target.checked)} />
+                          Allow OpenRouter to receive my requests and current strategy in this chat.
+                        </label>
+                        {privateAI && <label className="mt-2 block">Stragy passphrase (not an API key)
+                          <input ref={passphrase} type="password" autoComplete="off" maxLength={128} spellCheck={false}
+                            className="mt-1 w-full rounded bg-black/30 p-2" />
+                        </label>}
+                      </div>}
+                      <p className="mb-2 text-xs text-neutral-300">If external AI is configured, it can receive your request and current strategy. Extra context is optional. When private AI is allowed, a supported price-history or movers question can send its resolved fields for tool selection. Prior request fields stay local unless you also enable recent exchanges.</p>
                       <label className="flex gap-2 text-xs text-neutral-300">
                         <input type="checkbox" checked={allowLocal} onChange={event => setAllowLocal(event.target.checked)} />
                         Allow local keyword fallback (not AI)
                       </label>
                       <label className="mt-2 flex gap-2 text-xs text-neutral-300">
-                        <input type="checkbox" disabled={savedScreenOnly} checked={shareContext && !savedScreenOnly} onChange={event => setShareContext(event.target.checked)} />
+                        <input type="checkbox" disabled={savedScreenOnly || privateLocked} checked={shareContext && !savedScreenOnly && !privateLocked} onChange={event => setShareContext(event.target.checked)} />
                         Include active screen rules, ticker and cutoff with follow-ups to the configured provider.
                       </label>
                       <label className="mt-2 flex gap-2 text-xs text-neutral-300">
-                        <input type="checkbox" checked={shareTurns} onChange={event => {
+                        <input type="checkbox" disabled={privateLocked} checked={shareTurns && !privateLocked} onChange={event => {
+                          marketRead.current = undefined;
+                          marketScan.current = null;
                           turns.current = [];
                           setShareTurns(event.target.checked);
                         }} />
@@ -1037,10 +1746,13 @@ export const AiCopilotDock: React.FC<Props> = ({
                 New chat
               </button>
             </div>
+            {privateAI && privateAvailable && <p role="status" className="text-xs text-amber-200">
+              OpenRouter allowed. Type /context for a read-only tool check. <button type="button" className="underline" onClick={() => togglePrivateAI(false)}>Lock private AI</button>
+            </p>}
             {((shareContext && !savedScreenOnly) || shareTurns) && <p role="status" className="text-xs text-amber-200">
               Extra context enabled for configured AI: {[shareContext && !savedScreenOnly && 'screen rules', shareTurns && 'recent exchanges'].filter(Boolean).join(' and ')}.
             </p>}
-            <p className="text-[10px] text-neutral-700">{historyStatus} Research output is not investment advice.</p>
+            <p className="text-[11px] text-neutral-400">{historyStatus} Research output is not investment advice.</p>
             <div className="flex flex-wrap gap-3 text-[11px] text-neutral-500">
               {messages.length > 0 && <button type="button" onClick={() => resetConversation()} className="underline">Delete this chat</button>}
               {onClose && <button type="button" onClick={onClose} className="flex items-center gap-1 hover:text-neutral-300"><X size={12} /> Close chat</button>}

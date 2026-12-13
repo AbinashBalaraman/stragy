@@ -4,7 +4,7 @@ import { parseBacktestResult } from '../shared/contracts/research';
 import { canonicalStrategyJSON, validateStrategy } from '../shared/strategy/schema';
 import { parseMarketSnapshotResult, parseScanResult, type MarketSnapshotResult, type ScanResult } from '../shared/contracts/scanner-results';
 export type { MarketSnapshotResult, ScanResult } from '../shared/contracts/scanner-results';
-export interface RunRequestOptions { initialCapital?: number; start?: string; end?: string; asOf?: string; seed?: number; robustness?: boolean; }
+export interface RunRequestOptions { requireDemo?: true; initialCapital?: number; start?: string; end?: string; asOf?: string; seed?: number; robustness?: boolean; }
 function recoveryMessage(code: string, message: string, waitSeconds?: number): string {
   if (code === 'PROVIDER_HTTP' && /\bHTTP\s+429\b/i.test(message)) {
     const wait = waitSeconds && Number.isSafeInteger(waitSeconds) && waitSeconds > 0 && waitSeconds <= 86400

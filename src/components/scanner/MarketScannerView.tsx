@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { StrategyAST, StockTrendData, MarketMoversData } from '../../shared/strategy/types';
 import { ScannerStatus, type Snapshot } from './ScannerStatus';
 import { requestMarketSnapshot, requestScan } from '../../client/api';
+import { applyVisitorScannerView, DEFAULT_VISITOR_SCANNER_SCOPE, hasVisitorModelIntent, scannerVisitorModel, type VisitorModelSelection, type VisitorScannerFocus, type VisitorScannerScope,
+  type VisitorScannerRow, type VisitorScannerSelection, type VisitorScannerUniverse } from '../../client/visitorScanner';
 import { actualDataCutoff, scannerContextKey, ScannerRequestOwner } from './scannerRequestContext';
 import { OptionChainScanner } from './OptionChainScanner';
 import { VolumeProfileScanner } from './VolumeProfileScanner';
@@ -38,21 +40,15 @@ import {
 interface MarketScannerViewProps {
   strategy: StrategyAST;
   onSelectStockAndBacktest: (symbolId: number, asOf: string) => void;
+  visitorSelection?: VisitorScannerSelection;
+  /** Explicit trusted workspace mode; an unavailable or real mode cannot start a chat-selected model. */
+  visitorDemoMode?: boolean;
+  visitorInitialScope?: VisitorScannerScope;
+  onScannerScopeChange?: (scope: VisitorScannerScope) => void;
+  onVisitorReviewRow?: (row: VisitorScannerRow) => void;
 }
 
-export type MarketUniverseType =
-  | 'ALL'
-  | 'NSE'
-  | 'BSE'
-  | 'NIFTY_50'
-  | 'BANK_NIFTY'
-  | 'NIFTY_IT'
-  | 'NIFTY_AUTO'
-  | 'NIFTY_PHARMA'
-  | 'NIFTY_METAL'
-  | 'NIFTY_FMCG'
-  | 'BSE_SENSEX'
-  | 'POPULAR_INDICES';
+export type MarketUniverseType = VisitorScannerUniverse;
 
 interface UniverseConfig {
   id: MarketUniverseType;
@@ -81,27 +77,39 @@ export const UNIVERSE_LIST: UniverseConfig[] = [
 
 export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   strategy,
-  onSelectStockAndBacktest
+  onSelectStockAndBacktest, visitorSelection, visitorInitialScope, onScannerScopeChange, onVisitorReviewRow, visitorDemoMode = false,
 }) => {
-  const [activeTab, setActiveTab] = useState<
-    | 'movers'
-    | 'volume_52w'
-    | 'derivatives_oi'
-    | 'option_chain'
-    | 'volume_profile'
-    | 'gtt_bracket'
-    | 'basis_spreads'
-    | 'breadth_sectors'
-    | 'trends'
-    | 'strategy_matches'
-  >('movers');
-  const [selectedUniverse, setSelectedUniverse] = useState<MarketUniverseType>('NIFTY_50');
-  const [selectedDate, setSelectedDate] = useState<string>('');
+  const initialScope = visitorInitialScope ?? DEFAULT_VISITOR_SCANNER_SCOPE;
+  const modelIntent = hasVisitorModelIntent(visitorSelection);
+  const [scope, setScope] = useState(() => modelIntent
+    ? initialScope : applyVisitorScannerView(initialScope,visitorSelection ?? {kind:'view'}));
+  const [visitorModel, setVisitorModel] = useState<VisitorModelSelection | undefined>(undefined);
+  const [modelRefreshId,setModelRefreshId] = useState(0);
+  const {tab:activeTab, universe:selectedUniverse, date:selectedDate, trendFilter, search:trendSearchQuery, page:trendPage} = scope;
+  const changeScope = (change: Omit<Extract<VisitorScannerSelection, {kind:'view'}>,'kind'>) => {
+    setDeferInitialLoad(false);
+    setScope(previous => applyVisitorScannerView(previous, {kind:'view',...change}));
+  };
+  const setActiveTab = (tab: VisitorScannerScope['tab']) => {
+    setVisitorModel(undefined);
+    changeScope({tab});
+  };
+  const setTrendFilter = (trendFilter: VisitorScannerScope['trendFilter']) => changeScope({trendFilter});
+  const setTrendSearchQuery = (search: string) => changeScope({search});
+  const setTrendPage = (page: number | ((page:number)=>number)) => setScope(previous =>
+    applyVisitorScannerView(previous, {kind:'view',page:typeof page === 'number' ? page : page(previous.page)}));
   const [isCalendarModalOpen, setIsCalendarModalOpen] = useState<boolean>(false);
   const [availableTradingDates, setAvailableTradingDates] = useState<TradingSessionDate[]>([]);
-  const [trendFilter, setTrendFilter] = useState<'ALL' | 'BULLISH' | 'OVERSOLD' | 'BREAKOUT' | 'GOLDEN_CROSS'>('ALL');
-  const [trendSearchQuery, setTrendSearchQuery] = useState('');
-  const [trendPage, setTrendPage] = useState(1);
+  const [deferInitialLoad, setDeferInitialLoad] = useState(visitorSelection?.kind === 'row' || modelIntent);
+  const [visitorCalendar, setVisitorCalendar] = useState(false);
+  const [visitorFocus, setVisitorFocus] = useState<{section:VisitorScannerFocus}|null>(null);
+  const [visitorNotice, setVisitorNotice] = useState('');
+  const [stagedRow, setStagedRow] = useState<{row:VisitorScannerRow;viewKey:string}|null>(null);
+  const handledSelection = useRef<VisitorScannerSelection | undefined>(undefined);
+  const seededSelection = useRef(visitorSelection);
+  const scopeListener = useRef(onScannerScopeChange);
+  useLayoutEffect(() => { scopeListener.current = onScannerScopeChange; });
+  useEffect(() => { scopeListener.current?.(scope); }, [scope]);
   const TREND_ITEMS_PER_PAGE = 40;
   const [isScanning, setIsScanning] = useState(false);
   const [isLoadingTrends, setIsLoadingTrends] = useState(false);
@@ -109,13 +117,20 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   const [trends, setTrends] = useState<StockTrendData[]>([]);
   const [movers, setMovers] = useState<MarketMoversData | null>(null);
 
+  const displayedContext = useRef<string|null>(null);
+  const resultsRegion = useRef<HTMLDivElement>(null);
   const marketOwner = useRef(new ScannerRequestOwner());
   const scanOwner = useRef(new ScannerRequestOwner());
   const isStrategyView = activeTab === 'strategy_matches';
+  const isolatedModel = !!visitorModel && activeTab === visitorModel.tab && !selectedDate;
+  const modelSymbol = isolatedModel && visitorDemoMode ? visitorModel.symbol : undefined;
   // Displaying an observed cutoff must not change the requested context.
   const contextKey = isStrategyView
     ? scannerContextKey(strategy, selectedUniverse, selectedDate)
     : JSON.stringify(['market', selectedUniverse, selectedDate]);
+  // Same-ticker refresh must replace the model request owner (including any
+  // in-flight fetch), but showing it again or re-rendering must not refetch.
+  const modelKey = isolatedModel ? contextKey + '|model-only|' + modelRefreshId : contextKey;
   const currentContext = useRef(contextKey);
   currentContext.current = contextKey;
   const [dataCutoff, setDataCutoff] = useState('');
@@ -135,7 +150,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
     return 'No ' + side + ' among the ranked instruments for this session.' +
       (partial ? ' The remaining instruments could not be evaluated.' : '');
   };
-  const latestModelsAvailable = marketEvaluated > 0 && !!latestDataCutoff && (!selectedDate || selectedDate === latestDataCutoff);
+  const latestModelsAvailable = dataEvidence?.mode === 'demo' && marketEvaluated > 0 && !!latestDataCutoff && (!selectedDate || selectedDate === latestDataCutoff);
   const launchBacktest = (symbolId: number, observedDate?: string) => {
     if (contextKey !== currentContext.current) return;
     const cutoff = observedDate || dataCutoff;
@@ -167,6 +182,8 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   };
 
   const fetchMarketData = async () => {
+    displayedContext.current = null;
+    setStagedRow(null);
     const ticket = marketOwner.current.begin(contextKey);
     setIsLoadingTrends(true);
     setMarketError(''); setScannerError('');
@@ -176,6 +193,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
       const data = await requestMarketSnapshot({ universe: selectedUniverse, asOf: selectedDate || undefined }, ticket.signal);
       if (!marketOwner.current.owns(ticket, currentContext.current)) return;
       if (data.coverage.succeeded > 0) recordCutoff(data);
+      displayedContext.current = contextKey;
       setTrends(data.trends);setDataEvidence(data);
       setMovers(data.coverage.succeeded > 0 ? data.movers || null : null);
       if (!selectedDate) setAvailableTradingDates(data.movers?.availableTradingSessions ?? []);
@@ -187,6 +205,8 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   };
 
   const runScan = async () => {
+    displayedContext.current = null;
+    setStagedRow(null);
     const ticket = scanOwner.current.begin(contextKey);
     setIsScanning(true);
     setScanError(''); setScannerError(''); setScanResult(null); setDataCutoff('');
@@ -194,6 +214,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
     try {
       const data = await requestScan({ universe: selectedUniverse, strategy, limit: 35, asOf: selectedDate || undefined }, ticket.signal);
       if (!scanOwner.current.owns(ticket, currentContext.current)) return;
+      displayedContext.current = contextKey;
       setScanResult(data);setDataEvidence(data);
       if (data.succeeded > 0) recordCutoff(data);
     } catch (e) {
@@ -204,6 +225,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   };
 
   useEffect(() => {
+    if (deferInitialLoad || isolatedModel) return;
     setTrends([]); setMovers(null); setScanResult(null); setDataCutoff('');
     setScannerError(''); setMarketError(''); setScanError('');
     setIsScanning(false); setIsLoadingTrends(false);
@@ -211,16 +233,17 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
     if (isStrategyView) void runScan();
     else void fetchMarketData();
     return () => { marketOwner.current.cancel(); scanOwner.current.cancel(); };
-  }, [contextKey]);
+  }, [contextKey, deferInitialLoad, isolatedModel]);
 
-  const retryActiveView = () => { if (isStrategyView) void runScan(); else void fetchMarketData(); };
+  const retryActiveView = () => { if (deferInitialLoad) setDeferInitialLoad(false); else if (isStrategyView) void runScan(); else void fetchMarketData(); };
   const activeError = isStrategyView ? scanError : marketError;
   const activePending = isStrategyView ? isScanning : isLoadingTrends;
 
   const handleUniverseChange = (newUniv: MarketUniverseType) => {
     if (newUniv === selectedUniverse) return;
     marketOwner.current.cancel(); scanOwner.current.cancel();
-    setSelectedUniverse(newUniv);
+    setVisitorModel(undefined);
+    changeScope({universe:newUniv});
     setLatestDataCutoff('');
     setAvailableTradingDates([]);
     setTrendPage(1);
@@ -229,7 +252,8 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
   const handleDateChange = (newDate: string) => {
     if (newDate === selectedDate) return;
     marketOwner.current.cancel(); scanOwner.current.cancel();
-    setSelectedDate(newDate);
+    setVisitorModel(undefined);
+    changeScope({date:newDate});
     setTrendPage(1);
   };
 
@@ -257,12 +281,127 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
     currentPageSafe * TREND_ITEMS_PER_PAGE
   );
 
+  const viewKey = JSON.stringify([contextKey,activeTab,trendFilter,trendSearchQuery,currentPageSafe]);
+  const rowsForVisitor = (): VisitorScannerRow[] => {
+    if (isolatedModel || displayedContext.current !== contextKey || dataEvidence?.mode !== 'demo' || activePending || activeError) return [];
+    const provide = (id:number,ticker:string,date?:string): VisitorScannerRow[] => {
+      if (!Number.isSafeInteger(id) || id < 1 || !ticker || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+          || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10) !== date || (selectedDate && date > selectedDate)) return [];
+      return [{symbolId:id,ticker,asOf:date}];
+    };
+    if (activeTab === 'strategy_matches') return scanResult?.matches.flatMap(m =>
+      m.provenance.mode === 'demo' && m.provenance.source === 'DETERMINISTIC_DEMO_V1' &&
+      m.provenance.symbolId === m.symbolId && m.provenance.actualRange.end === m.lastDate
+        ? provide(m.symbolId,m.ticker,m.lastDate) : []) ?? [];
+    const deriv = movers?.derivativesBuildup;
+    const stocks = activeTab === 'movers' ? [...movers?.topGainers ?? [], ...movers?.topLosers ?? []]
+      : activeTab === 'volume_52w' ? [...volumeRows, ...movers?.nearFiftyTwoWeekHigh ?? [], ...movers?.nearFiftyTwoWeekLow ?? []]
+      : activeTab === 'derivatives_oi' && deriv ? [deriv.longBuildup,deriv.shortCovering,deriv.shortBuildup,deriv.longUnwinding].flatMap(group => group.slice(0,4))
+      : activeTab === 'trends' ? paginatedTrends : [];
+    return stocks.flatMap(s => provide(s.id,s.ticker,s.date));
+  };
+  useLayoutEffect(() => {
+    if (visitorSelection === handledSelection.current) return;
+    handledSelection.current = visitorSelection;
+    if (!visitorSelection) return;
+    const seeded = seededSelection.current === visitorSelection;
+    seededSelection.current = undefined;
+    setStagedRow(null); setVisitorNotice(''); setVisitorCalendar(false); setVisitorFocus(null);
+    if (visitorSelection.kind === 'calendar') {
+      setDeferInitialLoad(false);
+      if (coveredTradingDates.length) setIsCalendarModalOpen(true);
+      else if (isolatedModel) setVisitorNotice('This demo model has no trading calendar. Open Market Watch to choose a session.');
+      else setVisitorCalendar(true);
+      return;
+    }
+    if (visitorSelection.kind === 'view') {
+      if (modelIntent) {
+        const model = scannerVisitorModel(visitorSelection);
+        if (!visitorDemoMode || !model || selectedDate) {
+          setVisitorNotice(!visitorDemoMode ? 'Symbol selection in this panel requires explicit demo mode. No data was requested.'
+            : selectedDate ? 'This model is latest-only. Reset the historical cutoff before selecting a model symbol. No data was requested.'
+            : 'Choose one exact eligible model symbol. No data was requested.');
+          return;
+        }
+        marketOwner.current.cancel(); scanOwner.current.cancel();
+        setIsLoadingTrends(false); setIsScanning(false);
+        setIsCalendarModalOpen(false);
+        if (model.modelRefresh) setModelRefreshId(id => id + 1);
+        setVisitorModel(model);
+        changeScope({tab:model.tab});
+        return;
+      }
+      setVisitorModel(undefined);
+      if (visitorSelection.universe && visitorSelection.universe !== selectedUniverse) {
+        setLatestDataCutoff(''); setAvailableTradingDates([]);
+      }
+      if (visitorSelection.volumeMeaning === 'surges-only') setVisitorNotice('This panel shows volume surges against each stock’s 20-session average, not a ranking by absolute volume.');
+      if (visitorSelection.focus) setVisitorFocus({section:visitorSelection.focus});
+      setIsCalendarModalOpen(false);
+      if (!seeded) {
+        const page = visitorSelection.page;
+        const relative = page === 'next' || page === 'previous';
+        const boundedPage = relative && displayedContext.current === contextKey
+          ? Math.min(totalTrendPages, Math.max(1, currentPageSafe + (page === 'next' ? 1 : -1))) : page;
+        changeScope({...visitorSelection,page:boundedPage});
+      }
+      return;
+    }
+    const currentRows = rowsForVisitor();
+    const options = 'ticker' in visitorSelection
+      ? currentRows.filter(row => row.ticker.toUpperCase() === visitorSelection.ticker)
+      : activeTab === 'strategy_matches'
+        ? currentRows.filter(row => row.symbolId === scanResult?.matches[visitorSelection.match-1]?.symbolId &&
+          row.ticker === scanResult?.matches[visitorSelection.match-1]?.ticker &&
+          row.asOf === scanResult?.matches[visitorSelection.match-1]?.lastDate) : [];
+    const unique = [...new Map(options.map(row => [JSON.stringify(row),row])).values()];
+    if (unique.length !== 1) {
+      setVisitorNotice(unique.length ? 'Multiple visible rows match. Use the intended row in Market Scanner. Nothing was run.'
+        : 'That row is not in the current generated results. Load the intended scanner view and choose a visible row. Nothing was run.');
+      return;
+    }
+    setStagedRow({row:unique[0],viewKey});
+  }, [visitorSelection]);
+  useEffect(() => {
+    if (!visitorCalendar || activePending) return;
+    if (coveredTradingDates.length) { setIsCalendarModalOpen(true); setVisitorCalendar(false); }
+    else if (activeError || dataEvidence) {
+      setVisitorNotice('No trading calendar is loaded for this scope. Switch to Market Watch at the latest available cutoff first.');
+      setVisitorCalendar(false);
+    }
+  }, [visitorCalendar, coveredTradingDates.length, activePending, activeError, dataEvidence]);
+  useEffect(() => {
+    if (!visitorFocus) return;
+    const frame = requestAnimationFrame(() => {
+      const section = resultsRegion.current?.querySelector<HTMLElement>('[data-scanner-section="' + visitorFocus.section + '"]');
+      section?.scrollIntoView?.({block:'start'});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [visitorFocus, activeTab]);
+  const selectedRow = stagedRow?.viewKey === viewKey ? stagedRow.row : null;
+  const reviewRow = () => {
+    if (!selectedRow || !rowsForVisitor().some(row => row.symbolId === selectedRow.symbolId &&
+      row.ticker === selectedRow.ticker && row.asOf === selectedRow.asOf) || !onVisitorReviewRow) return;
+    setStagedRow(null);
+    onVisitorReviewRow(selectedRow);
+  };
+
   return (
-    <div className="w-full max-w-6xl mx-auto p-3 sm:p-5 space-y-4 pb-24">
+    <div ref={resultsRegion} className="w-full max-w-6xl mx-auto p-3 sm:p-5 space-y-4 pb-24">
+      {visitorNotice && <p role="status" className="text-sm text-amber-300">{visitorNotice}</p>}
+      {selectedRow && <section aria-label="Scanner row review" className="rounded-xl border border-amber-500/30 p-3 text-sm space-y-2">
+        <p>{selectedRow.ticker} · Generated session {selectedRow.asOf}. Nothing has been run.</p>
+        {onVisitorReviewRow ? <button type="button" onClick={reviewRow} className="rounded-md bg-amber-500/20 px-3 py-2">Continue to backtest review</button>
+          : <p>Use the visible row to continue in the scanner.</p>}
+        <button type="button" onClick={() => setStagedRow(null)} className="ml-2 underline">Dismiss scanner selection</button>
+      </section>}
       {scannerError && <div role="alert" className="text-sm text-red-300">{scannerError}</div>}
       <div className="scanner-controls rounded-2xl p-3 sm:p-5 space-y-4">
-        <ScannerStatus data={dataEvidence} error={activeError} pending={activePending}
-          strategyView={isStrategyView} cutoff={dataCutoff} officialMembership={officialMembership} onRetry={retryActiveView} />
+        {isolatedModel ? <p className="text-xs text-amber-300" role="status">{modelSymbol
+          ? 'One fictional demo model. No market universe was loaded for this selection.'
+          : 'Demo model unavailable outside explicit demo mode. No market request was started.'}</p>
+          : <ScannerStatus data={dataEvidence} error={activeError} pending={activePending}
+            strategyView={isStrategyView} cutoff={dataCutoff} officialMembership={officialMembership} onRetry={retryActiveView} />}
 
         {/* Global Universe & Trading Session Date Filter Bar */}
         <div className="p-3 bg-[#141417] border border-[rgba(236,236,237,0.08)] rounded-xl space-y-3">
@@ -399,6 +538,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
         {/* Navigation Tabs */}
         <div className="flex items-center gap-1.5 bg-[#141417] p-1 rounded-xl border border-[rgba(236,236,237,0.08)] text-xs overflow-x-auto no-scrollbar">
           <button
+            aria-pressed={activeTab === 'movers'}
             onClick={() => setActiveTab('movers')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
               activeTab === 'movers' ? 'bg-amber-500 text-[#0c0c0e] shadow-sm' : 'text-neutral-400 hover:text-white'
@@ -409,6 +549,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
           </button>
 
           <button
+            aria-pressed={activeTab === 'volume_52w'}
             onClick={() => setActiveTab('volume_52w')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
               activeTab === 'volume_52w' ? 'bg-amber-500 text-[#0c0c0e] shadow-sm' : 'text-neutral-400 hover:text-white'
@@ -419,6 +560,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
           </button>
 
           <button
+            aria-pressed={activeTab === 'derivatives_oi'}
             onClick={() => setActiveTab('derivatives_oi')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
               activeTab === 'derivatives_oi' ? 'bg-amber-500 text-[#0c0c0e] shadow-sm' : 'text-neutral-400 hover:text-white'
@@ -429,6 +571,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
           </button>
 
           <button
+            aria-pressed={activeTab === 'option_chain'}
             onClick={() => setActiveTab('option_chain')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
               activeTab === 'option_chain' ? 'bg-cyan-500 text-[#0c0c0e] shadow-sm' : 'text-neutral-400 hover:text-white'
@@ -439,6 +582,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
           </button>
 
           <button
+            aria-pressed={activeTab === 'volume_profile'}
             onClick={() => setActiveTab('volume_profile')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
               activeTab === 'volume_profile' ? 'bg-purple-500 text-[#0c0c0e] shadow-sm' : 'text-neutral-400 hover:text-white'
@@ -449,6 +593,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
           </button>
 
           <button
+            aria-pressed={activeTab === 'gtt_bracket'}
             onClick={() => setActiveTab('gtt_bracket')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
               activeTab === 'gtt_bracket' ? 'bg-amber-500 text-[#0c0c0e] shadow-sm' : 'text-neutral-400 hover:text-white'
@@ -459,6 +604,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
           </button>
 
           <button
+            aria-pressed={activeTab === 'basis_spreads'}
             onClick={() => setActiveTab('basis_spreads')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
               activeTab === 'basis_spreads' ? 'bg-emerald-500 text-[#0c0c0e] shadow-sm' : 'text-neutral-400 hover:text-white'
@@ -469,6 +615,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
           </button>
 
           <button
+            aria-pressed={activeTab === 'breadth_sectors'}
             onClick={() => setActiveTab('breadth_sectors')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
               activeTab === 'breadth_sectors' ? 'bg-amber-500 text-[#0c0c0e] shadow-sm' : 'text-neutral-400 hover:text-white'
@@ -479,6 +626,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
           </button>
 
           <button
+            aria-pressed={activeTab === 'trends'}
             onClick={() => setActiveTab('trends')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
               activeTab === 'trends' ? 'bg-amber-500 text-[#0c0c0e] shadow-sm' : 'text-neutral-400 hover:text-white'
@@ -489,6 +637,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
           </button>
 
           <button
+            aria-pressed={activeTab === 'strategy_matches'}
             onClick={() => setActiveTab('strategy_matches')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all ${
               activeTab === 'strategy_matches' ? 'bg-amber-500 text-[#0c0c0e] shadow-sm' : 'text-neutral-400 hover:text-white'
@@ -536,7 +685,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Top Gainers Column */}
-            <div className="bg-[#161619] border border-emerald-500/30 rounded-2xl p-4 space-y-3 shadow-sm">
+            <div data-scanner-section="gainers" className="bg-[#161619] border border-emerald-500/30 rounded-2xl p-4 space-y-3 shadow-sm">
               <div className="flex items-center justify-between pb-2 border-b border-[rgba(236,236,237,0.08)]">
                 <div className="flex items-center gap-2">
                   <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
@@ -550,7 +699,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                 <div className="flex items-center gap-1.5">
                   <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-[#141417] border border-emerald-500/30 text-emerald-400 font-mono font-bold">
                     <Calendar className="w-3 h-3 text-emerald-400" />
-                    <span>{mixedSessions ? 'Mixed sessions' : movers?.formattedDate || movers?.asOfDate || coveredTradingDates[0]?.label || 'Latest'}</span>
+                    <span>{mixedSessions ? 'Mixed sessions' : movers?.formattedDate || movers?.asOfDate || coveredTradingDates[0]?.label || 'Cutoff unavailable'}</span>
                   </span>
                 </div>
               </div>
@@ -624,7 +773,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
             </div>
 
             {/* Top Losers Column */}
-            <div className="bg-[#161619] border border-rose-500/30 rounded-2xl p-4 space-y-3 shadow-sm">
+            <div data-scanner-section="losers" className="bg-[#161619] border border-rose-500/30 rounded-2xl p-4 space-y-3 shadow-sm">
               <div className="flex items-center justify-between pb-2 border-b border-[rgba(236,236,237,0.08)]">
                 <div className="flex items-center gap-2">
                   <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400">
@@ -638,7 +787,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                 <div className="flex items-center gap-1.5">
                   <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-[#141417] border border-rose-500/30 text-rose-400 font-mono font-bold">
                     <Calendar className="w-3 h-3 text-rose-400" />
-                    <span>{mixedSessions ? 'Mixed sessions' : movers?.formattedDate || movers?.asOfDate || coveredTradingDates[0]?.label || 'Latest'}</span>
+                    <span>{mixedSessions ? 'Mixed sessions' : movers?.formattedDate || movers?.asOfDate || coveredTradingDates[0]?.label || 'Cutoff unavailable'}</span>
                   </span>
                 </div>
               </div>
@@ -717,7 +866,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
       {/* TAB 2: VOLUME SHOCKERS & 52-WEEK HIGH/LOW RADAR */}
       {activeTab === 'volume_52w' && (
         <div className="space-y-4">
-          <section aria-label="Volume surges" className="bg-[#161619]/80 border border-[rgba(236,236,237,0.08)] rounded-2xl p-4 sm:p-5 space-y-3">
+          <section data-scanner-section="volume" aria-label="Volume surges" className="bg-[#161619]/80 border border-[rgba(236,236,237,0.08)] rounded-2xl p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
               <h3 className="flex items-center gap-2 text-sm font-bold text-white">
                 <Zap aria-hidden="true" className="w-4 h-4 text-amber-400" />Volume surges
@@ -786,8 +935,8 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                     <TrendingUp className="w-4 h-4" />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-white">Near 52-Week High (Breakout Proximity)</h3>
-                    <p className="text-[10px] text-neutral-400">Within 4.5% of lifetime or yearly resistance</p>
+                    <h3 className="text-sm font-bold text-white">Near 52-Week High (proxy)</h3>
+                    <p className="text-[10px] text-neutral-400">Within 6% of the highest price in up to 250 daily bars</p>
                   </div>
                 </div>
               </div>
@@ -800,7 +949,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                         <span className="font-extrabold text-xs text-white">{s.ticker}</span>
                         <span className="text-[9px] text-cyan-400 font-mono">₹{s.ltp}</span>
                       </div>
-                      <span className="text-[10px] text-neutral-400">52W High: ₹{s.fiftyTwoWeekHigh}</span>
+                      <span className="text-[10px] text-neutral-400">Window high: ₹{s.fiftyTwoWeekHigh}</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 font-bold border border-cyan-500/20">
@@ -826,8 +975,8 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                     <TrendingDown className="w-4 h-4" />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-white">Near 52-Week Low (Value Support)</h3>
-                    <p className="text-[10px] text-neutral-400">Within 4.5% of yearly major support</p>
+                    <h3 className="text-sm font-bold text-white">Near 52-Week Low (proxy)</h3>
+                    <p className="text-[10px] text-neutral-400">Within 6% of the lowest price in up to 250 daily bars</p>
                   </div>
                 </div>
               </div>
@@ -840,7 +989,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                         <span className="font-extrabold text-xs text-white">{s.ticker}</span>
                         <span className="text-[9px] text-purple-400 font-mono">₹{s.ltp}</span>
                       </div>
-                      <span className="text-[10px] text-neutral-400">52W Low: ₹{s.fiftyTwoWeekLow}</span>
+                      <span className="text-[10px] text-neutral-400">Window low: ₹{s.fiftyTwoWeekLow}</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/10 text-purple-300 font-bold border border-purple-500/20">
@@ -862,7 +1011,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
         </div>
       )}
 
-      {['option_chain', 'volume_profile', 'gtt_bracket', 'basis_spreads'].includes(activeTab) && !latestModelsAvailable && <div role="status" className="text-xs text-amber-300">{selectedDate ? 'These latest-only models do not support the selected historical cutoff.' : 'A current price snapshot is required for this model.'}</div>}
+      {['option_chain', 'volume_profile', 'gtt_bracket', 'basis_spreads'].includes(activeTab) && !latestModelsAvailable && !isolatedModel && <div role="status" className="text-xs text-amber-300">{dataEvidence?.mode === 'real' ? 'These fictional models are available only in demo mode.' : selectedDate ? 'These latest-only models do not support the selected historical cutoff.' : 'A current demo snapshot is required for this model.'}</div>}
       {/* TAB 3: DERIVATIVES OPEN INTEREST & PCR SENTIMENT */}
       {activeTab === 'derivatives_oi' && (
         <div className="space-y-4">
@@ -963,18 +1112,20 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
       )}
 
       {/* TAB: OPTION CHAIN & GREEKS */}
-      {activeTab === 'option_chain' && latestModelsAvailable && (
-        <OptionChainScanner key={contextKey} onSelectStockAndBacktest={symbolId => launchBacktest(symbolId)} />
+      {activeTab === 'option_chain' && (isolatedModel ? !!modelSymbol : latestModelsAvailable) && (
+        <OptionChainScanner key={modelKey} visitorSymbol={modelSymbol} />
       )}
 
       {/* TAB: VOLUME PROFILE & MICROSTRUCTURE VWAP */}
-      {activeTab === 'volume_profile' && latestModelsAvailable && (
-        <VolumeProfileScanner key={contextKey} onSelectStockAndBacktest={symbolId => launchBacktest(symbolId)} />
+      {activeTab === 'volume_profile' && (isolatedModel ? !!modelSymbol : latestModelsAvailable) && (
+        <VolumeProfileScanner key={modelKey} visitorSymbol={modelSymbol}
+          onSelectStockAndBacktest={isolatedModel ? undefined : symbolId => launchBacktest(symbolId)} />
       )}
 
       {/* TAB: AUTOMATED GTT BRACKET & TRAILING STOP-LOSS ORDER CALCULATOR */}
-      {activeTab === 'gtt_bracket' && latestModelsAvailable && (
-        <GttBracketCalculator key={contextKey} onSelectStockAndBacktest={symbolId => launchBacktest(symbolId)} />
+      {activeTab === 'gtt_bracket' && (isolatedModel ? !!modelSymbol : latestModelsAvailable) && (
+        <GttBracketCalculator key={contextKey} visitorSymbol={modelSymbol} visitorPrefill={modelSymbol ? visitorModel?.modelPrefill : undefined}
+          onSelectStockAndBacktest={isolatedModel ? undefined : symbolId => launchBacktest(symbolId)} />
       )}
 
       {/* TAB: CASH VS FUTURES BASIS & CALENDAR SPREAD SCANNER */}
@@ -1007,7 +1158,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
           ) : coverage && <p role="status" className="text-xs text-neutral-400">Breadth unavailable: no ranked instruments.</p>}
 
           {/* Sector Heatmap Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          <div data-scanner-section="sectors" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
             {movers?.sectorHeatmap.map(sec => (
               <div
                 key={sec.sector}
@@ -1059,6 +1210,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
               {(['ALL', 'BULLISH', 'OVERSOLD', 'BREAKOUT', 'GOLDEN_CROSS'] as const).map(f => (
                 <button
                   key={f}
+                  aria-pressed={trendFilter === f}
                   onClick={() => {
                     setTrendFilter(f);
                     setTrendPage(1);
@@ -1220,7 +1372,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-[#161619]/80 border border-[rgba(236,236,237,0.08)] rounded-xl text-xs text-neutral-400">
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={() => setTrendPage(p => Math.max(1, p - 1))}
+                      onClick={() => setTrendPage(Math.max(1, currentPageSafe - 1))}
                       disabled={currentPageSafe <= 1}
                       className="px-3 py-1.5 rounded-lg bg-[#1d1d21] hover:bg-[#27272a] disabled:opacity-40 disabled:pointer-events-none text-white font-medium flex items-center gap-1 transition-all"
                     >
@@ -1228,7 +1380,7 @@ export const MarketScannerView: React.FC<MarketScannerViewProps> = ({
                       <span>Previous</span>
                     </button>
                     <button
-                      onClick={() => setTrendPage(p => Math.min(totalTrendPages, p + 1))}
+                      onClick={() => setTrendPage(Math.min(totalTrendPages, currentPageSafe + 1))}
                       disabled={currentPageSafe >= totalTrendPages}
                       className="px-3 py-1.5 rounded-lg bg-[#1d1d21] hover:bg-[#27272a] disabled:opacity-40 disabled:pointer-events-none text-white font-medium flex items-center gap-1 transition-all"
                     >

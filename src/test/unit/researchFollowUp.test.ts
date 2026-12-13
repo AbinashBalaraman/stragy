@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyReviewReply,
+  isImmediateDemoCommand,
   parseBacktestIntent,
   resolveStock,
   summarizeProviderFailures,
@@ -131,5 +132,21 @@ describe('explicit builder selection', () => {
     expect(parseBacktestIntent('backtest this on RELIANCE').kind).toBe('backtest');
     expect(parseBacktestIntent('same for TCS').kind).toBe('none');
     expect(parseBacktestIntent('do not backtest my strategy on TCS').kind).toBe('negated');
+  });
+});
+
+describe('trusted generated-data shortcut', () => {
+  it.each(['Backtest my strategy on TCS, but wait for confirmation.', 'Backtest my strategy on TCS, INFY',
+    'Backtest TCS, please', 'Backtest my strategy on TCS but cancel that.', 'Backtest my strategy on TCS when I confirm.',
+    'Backtest my strategy on TCS, not INFY.', 'Backtest my strategy on TCS (preview only)', 'Backtest my strategy on TCS, do not proceed.',
+    'Backtest my strategy on TC', 'Backtest my strategy on TCS?'])('refuses to auto-run %s', command => {
+    expect(isImmediateDemoCommand(command)).toBe(false);
+    expect(isImmediateDemoCommand(command,'TCS')).toBe(false);
+  });
+  it('allows exact, explicit matches only', () => {
+    expect(isImmediateDemoCommand('Backtest my strategy')).toBe(true);
+    expect(isImmediateDemoCommand('Please backtest my strategy on TCS.', 'TCS')).toBe(true);
+    expect(isImmediateDemoCommand('Backtest my strategy on TCS', 'INFY')).toBe(false);
+    expect(isImmediateDemoCommand('Backtest this on TCS', 'TCS')).toBe(true);
   });
 });

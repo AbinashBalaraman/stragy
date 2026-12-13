@@ -7,6 +7,21 @@ export type BacktestIntent =
   | { kind: 'negated'; stockQuery: null }
   | { kind: 'none'; stockQuery: null };
 
+// Preserve one unambiguous end date. Never silently strip a date range
+// or normalize an impossible calendar day into a different month.
+export function reviewCutoff(text: string): { command: string; asOf?: string; invalid?: boolean } {
+  const suffix = /\s+(?:through|until|as\s+of|ending)\s+(\d{4}-\d{2}-\d{2})[.?!]*$/i.exec(text);
+  const command = suffix ? text.slice(0, suffix.index).trim() : text;
+  if (/\b(?:between|through|until|from|as\s+of|ending)\b|\b\d{4}[-/]\d|\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b/i.test(command)) {
+    return { command, invalid: true };
+  }
+  if (!suffix) return { command };
+  const asOf = suffix[1];
+  const time = Date.parse(asOf + 'T00:00:00Z');
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === asOf
+    ? { command, asOf } : { command, invalid: true };
+}
+
 const BACKTEST_WORDS = /\b(?:back[\s-]?test|re[\s-]?run|run\s+(?:a\s+)?(?:test|simulation)|test\s+(?:this|it|that|the\s+(?:screen|strategy|idea))|simulate)\b/i;
 // Match smart-keyboard apostrophes only for refusals, never for approvals or stock names.
 const refusalText = (text: string) => text.replace(/[‘’ʼ＇]/g, "'");
@@ -133,4 +148,15 @@ export function summarizeProviderFailures(errors: { code?: string; message?: str
   const labels = [...new Set(errors.map(error => error.ticker || (error.symbolId ? 'symbol ' + error.symbolId : 'provider')))].slice(0, 3);
   return count + (count === 1 ? ' instrument could not be evaluated' : ' instruments could not be evaluated') +
     (labels.length ? ' (' + labels.join(', ') + (count > labels.length ? ', …' : '') + ')' : '') + '.';
+}
+
+/**
+ * Demo-only fast path. Exact commands only, never partial matches, a name
+ * prefix, a second symbol, a request to wait or a qualification we missed.
+ */
+export function isImmediateDemoCommand(command: string, ticker?: string): boolean {
+  const clean = command.trim().replace(/[.!]$/, '').replace(/\s+/g, ' ').replace(/^please /i,'').toUpperCase();
+  if (ticker === undefined) return clean === 'BACKTEST MY STRATEGY';
+  return ['BACKTEST MY STRATEGY', 'BACKTEST THIS'].some(request =>
+    [' ON ', ' FOR '].some(join => clean === request + join + ticker.toUpperCase()));
 }

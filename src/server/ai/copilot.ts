@@ -130,7 +130,7 @@ export function applyStrategyEdit(currentStrategy: StrategyAST, instruction: str
   const e = localEditStrategy(v.data!, sanitizeText(instruction, INPUT_LIMITS.maxPromptChars));
   return {
     assistantMessage: e.recognised
-      ? 'Draft edit prepared from the explicit changes in your text (local keyword rules, not AI). Nothing was saved or run.'
+      ? 'Draft edit prepared from the explicit changes in your text (local keyword rules, not AI). Nothing was added to My Strategies or run.'
       : (e.warnings[0] ?? 'No edit recognised.'),
     appliedChangeSummary: e.changes.join(', '),
     strategy: e.strategy,
@@ -242,6 +242,7 @@ export async function handleAIChat(
   }
 
   // 4. General conversation: external provider only if explicitly configured, one request.
+  if (cfg.state === 'locked') return { ...base, reply: describeConfigState(cfg) };
   if (!cfg.ready) {
     return { ...base, warnings: [describeConfigState(cfg)], reply: `${describeConfigState(cfg)} I can still do local pattern lookups, explicit edits (e.g. "set stop loss 2%") and parameter sweeps, but I cannot hold a free-form AI conversation.` };
   }

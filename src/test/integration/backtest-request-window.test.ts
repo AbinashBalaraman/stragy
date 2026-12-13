@@ -119,3 +119,16 @@ describe('API requested window retains indicator-only warmup', () => {
     expect(enqueue).not.toHaveBeenCalled(); expect(repository.listRuns()).toEqual([]);
   });
 });
+
+it('rejects a generated comparison on a mode change before any price lookup or work is enqueued',async()=>{
+  const config=parseConfig({NODE_ENV:'test',DATA_MODE:'real',MARKET_PROVIDER:'none',AI_PROVIDER:'none',STORAGE_MODE:'ephemeral'});
+  const repository=await ResearchRepository.open({maxRuns:2});
+  repositories.push(repository);
+  const manager=new JobManager({executor:vi.fn(),maxMs:1000});
+  managers.push(manager);
+  const enqueue=vi.spyOn(manager,'enqueue');
+  const app=await createApp({config,repository,jobs:manager,enableVite:false});
+  await request(app).post('/api/v2/backtests').send({...input(),requireDemo:true}).expect(409);
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(externalFetch).not.toHaveBeenCalled();
+});

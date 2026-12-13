@@ -1,3 +1,8 @@
+import {CalendarQuery} from '../shared/chartCalendar';
+import {SessionQuery} from '../shared/chartSession';
+import {EventQuery} from '../shared/chartEvents';
+import {simulationEnabled,runSimulation,historyConfigured} from './jobs/simulation';
+import {SimulationQuery,snapshots} from '../shared/chartSimulation';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import path from 'node:path';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
@@ -12,6 +17,9 @@ import { runBacktest } from './backtest/engine';
 import { STRATEGY_TEMPLATES } from '../shared/strategy/templates';
 import { validateStrategy } from '../shared/strategy/schema';
 import { PATTERN_LIBRARY } from './ai/patterns';
+import { openRouterConsent } from './ai/consent';
+import { localMarketEnabled, runMarketCommand } from './ai/marketCommand';
+import { isOpenRouterFreePin } from './ai/openRouterFree';
 import { createProposal, getAIStatus, handleAIChat, parseStrategyPrompt, applyStrategyEdit, optimizeStrategyForProfitability } from './ai/copilot';
 import { ResearchRepository, StorageError } from './storage/repository';
 import { JobError, type ResearchPayload } from './jobs/manager';
@@ -28,11 +36,11 @@ export class ApiFailure extends Error {
 }
 const IdSchema = z.coerce.number().int().positive();
 const DateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
-const BacktestRequest = z.object({ strategy: z.unknown(), initialCapital: z.number().finite().min(100).max(1e9).optional(), start: DateSchema, end: DateSchema, asOf: DateSchema, seed: z.number().int().min(0).max(0xffffffff).optional(), robustness: z.boolean().optional() });
+const BacktestRequest = z.object({ strategy: z.unknown(), requireDemo: z.literal(true).optional(), initialCapital: z.number().finite().min(100).max(1e9).optional(), start: DateSchema, end: DateSchema, asOf: DateSchema, seed: z.number().int().min(0).max(0xffffffff).optional(), robustness: z.boolean().optional() });
 const ScanRequest = z.object({ universe: z.string().max(40).default('NIFTY_50'), strategyJson: z.unknown().optional(), strategy: z.unknown().optional(), limit: z.number().int().min(1).max(100).default(35), date: DateSchema, asOf: DateSchema });
 export interface JobView { id: string; status: string; kind?: string; result?: unknown; error?: unknown; }
 export interface AppJobService { enqueue: (payload: ResearchPayload, key?: string) => JobView; get: (id: string) => JobView | undefined; cancel: (id: string) => unknown; shutdown?: () => Promise<void>; }
-export interface AppDependencies { config?: RuntimeConfig; enableVite?: boolean; jobs?: AppJobService; repository?: ResearchRepository; }
+export interface AppDependencies { fixtureLab?: import('./data/fixtureLab').FixtureLab; config?: RuntimeConfig; enableVite?: boolean; jobs?: AppJobService; repository?: ResearchRepository; }
 function parse<T>(schema: z.ZodType<T>, input: unknown): T { const r = schema.safeParse(input); if (!r.success) throw new ApiFailure(422, 'VALIDATION_FAILED', 'Input validation failed', r.error.issues.map(i => ({ path: i.path.join('.'), message: i.message }))); return r.data; }
 function executable(raw: unknown): StrategyAST { const r = validateStrategy(raw); if (!r.success || !r.data) throw new ApiFailure(422, 'INVALID_STRATEGY', 'Strategy is invalid or unsupported', r.errors); return r.data; }
 function tokenMatches(actual: string, expected: string): boolean { const a = Buffer.from(actual), b = Buffer.from(expected); return a.length === b.length && timingSafeEqual(a, b); }
@@ -55,6 +63,9 @@ export async function createApp(deps: AppDependencies = {}) {
     res.locals.requestId = randomUUID(); res.setHeader('X-Request-ID', res.locals.requestId);
     res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Frame-Options', 'DENY');
     if (config.NODE_ENV === 'production') res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
+    // Only this dedicated local worker may compile WebAssembly. The page
+    // policy stays unchanged; no script blob, remote host or general eval.
+    if (req.path === '/chart-ocr/worker.min.js') res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     next();
   });
   app.get('/health/live', (_req, res) => res.json({ status: 'ok' }));
@@ -74,6 +85,22 @@ export async function createApp(deps: AppDependencies = {}) {
     if (!c || now - c.time >= 60_000) clients.set(key, { time: now, count: 1 });
     else if (++c.count > 90) return next(new ApiFailure(429, 'RATE_LIMITED', 'Request budget exceeded; retry after one minute.'));
     if (clients.size > 1024) clients.delete(clients.keys().next().value!);
+    next();
+  });
+  const gate = config.AI_PROVIDER === 'openrouter' && config.AI_COST_POLICY === 'free-only';
+  const accessToken = process.env.STRAGY_AI_ACCESS_TOKEN ?? '';
+  const privateChatAvailable = gate && /^[A-Za-z0-9_-]{32,128}$/.test(accessToken)
+    && !accessToken.startsWith('sk-') && accessToken !== process.env.OPENROUTER_API_KEY
+    && isOpenRouterFreePin(process.env.AI_MODEL) && getAIStatus().externalAiEnabled;
+  app.use('/api', (req, _res, next) => {
+    // Reject stale consent before parsing or dispatching, including older tabs
+    // which sent the private headers without an explicit provider marker.
+    const expected = req.get('X-Stragy-AI-Provider');
+    const marked = expected !== undefined || req.get('X-Stragy-AI-Access') !== undefined || req.get('X-Stragy-AI-Consent') !== undefined;
+    if (marked && (!gate || (expected !== undefined && expected !== 'openrouter'))) {
+      return next(new ApiFailure(409, 'AI_PROVIDER_CHANGED', 'Private AI configuration changed. Reload before sending a new request. Nothing was forwarded.'));
+    }
+    if (gate) return openRouterConsent.run(privateChatAvailable ? 'locked' : 'disabled', next);
     next();
   });
   app.use(express.json({ limit: config.MAX_BODY_BYTES }));
@@ -119,6 +146,7 @@ export async function createApp(deps: AppDependencies = {}) {
   async function prepareRun(body: unknown) {
     const raw = body as Record<string, unknown>;
     const p = parse(BacktestRequest, raw && typeof raw === 'object' && 'strategy' in raw ? raw : { strategy: body });
+    if (p.requireDemo && config.DATA_MODE !== 'demo') throw new ApiFailure(409, 'DEMO_REQUIRED', 'Generated comparison unavailable. No prices were requested.');
     const strategy = executable(p.strategy);
     const { validateRequestWindow, resolveRequestWindow } = await import('./backtest/requestWindow');
     validateRequestWindow(p);
@@ -142,14 +170,108 @@ export async function createApp(deps: AppDependencies = {}) {
   async function scanPayload(body:unknown) { const p=parse(ScanRequest,body);return {kind:'scan' as const,strategy:executable(p.strategy??p.strategyJson??STRATEGY_TEMPLATES[0].strategy),universe:checkedUniverse(p.universe),asOf:p.asOf??p.date,mode:config.DATA_MODE,limit:p.limit}; }
   const scan = wrap(async(req,res)=>{const payload=await scanPayload(req.body);const result=deps.jobs?await waitResult(deps.jobs.enqueue(payload,req.get('Idempotency-Key')).id):config.NODE_ENV==='test'?await scanUniverseAsync(payload.strategy,payload.universe,{asOf:payload.asOf,mode:payload.mode,limit:payload.limit}):undefined;if(!result)throw new ApiFailure(503,'JOB_RUNNER_UNAVAILABLE','Bounded scan worker required.');res.json({success:true,...result as object});});app.post('/api/scan',scan);app.post('/api/market/scan',scan);
   app.post('/api/v2/scans',wrap(async(req,res)=>{if(!deps.jobs)throw new ApiFailure(503,'JOB_RUNNER_UNAVAILABLE','Scan worker unavailable.');const job=deps.jobs.enqueue(await scanPayload(req.body),req.get('Idempotency-Key'));res.status(202).json({schemaVersion:2,jobId:job.id,status:job.status});}));
-  app.get('/api/ai/status', (_req, res) => res.json({ success: true, ...getAIStatus() }));
+  app.get('/api/ai/status', (_req, res) => res.json({ success: true, ...getAIStatus(), privateChatAvailable, localToolsAvailable:localMarketEnabled(config, _req), ...(simulationEnabled(config)&&localMarketEnabled(config,_req)?{chartSimulationAvailable:true,chartHistoryAvailable:historyConfigured(),chartCalendarAvailable:process.env.STRAGY_SIMULATION_CALENDAR==='1'&&process.env.STRAGY_SIMULATION_SESSIONS==='1',chartSessionAvailable:process.env.STRAGY_SIMULATION_SESSIONS==='1',chartEventsAvailable:process.env.STRAGY_SIMULATION_EVENTS==='1'}:{}) }));
   const promptInput = z.object({ prompt: z.string().min(1).max(4000), symbolId: IdSchema.optional() });
   app.post('/api/ai/parse-strategy', wrap(async (req, res) => { const p = parse(promptInput, req.body); res.json({ success: true, ...await parseStrategyPrompt(p.prompt, p.symbolId ?? 1) }); }));
   app.post('/api/ai/chat', wrap(async (req, res) => { const p = parse(z.object({ message: z.string().min(1).max(4000), history: z.array(z.unknown()).max(24).default([]), currentStrategy: z.unknown().optional() }), req.body); if (p.currentStrategy) executable(p.currentStrategy); res.json({ success: true, ...await handleAIChat(p as Parameters<typeof handleAIChat>[0]) }); }));
   app.post('/api/ai/apply-edit', wrap(async (req, res) => { const p = parse(z.object({ strategy: z.unknown(), instruction: z.string().min(1).max(4000) }), req.body); res.json({ success: true, ...applyStrategyEdit(executable(p.strategy), p.instruction) }); }));
   app.post('/api/ai/optimize', (_req, _res, next) => next(new ApiFailure(503, 'OPTIMIZER_WORKER_REQUIRED', 'Legacy optimization is disabled. Review a draft proposal and run bounded research explicitly.')));
   app.post('/api/v2/ai/proposals', wrap(async (req, res) => { const p = parse(z.object({ prompt: z.string().min(1).max(4000), currentStrategy: z.unknown().optional(), originatingRevision: z.union([z.number().int().nonnegative(), z.string().max(100)]).optional(), allowLocalFallback: z.boolean().default(false), history: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(4000) })).max(20).optional() }), req.body); const input = { ...p, currentStrategy: p.currentStrategy ? executable(p.currentStrategy) : undefined }; const result = await createProposal(input); res.status(result.ok ? 200 : 422).json(result); }));
-  app.post('/api/v2/research-chat', wrap(async (req, res) => res.json(await researchChat(req.body))));
+  // Local tools are opt-in and unavailable on Render or any observed-data service.
+  app.post('/api/v2/chart-similarity', wrap(async (req,res)=>{
+    if (!localMarketEnabled(config,req) || req.get('origin') !== 'http://' + req.get('host')) {
+      throw new ApiFailure(403,'LOCAL_DEMO_ONLY','Chart comparison is limited to the local generated-data workspace.');
+    }
+    const { scanGeneratedChartSimilarity,ChartSimilarityError } = await import('./backtest/chartSimilarity');
+    res.setHeader('Cache-Control','no-store');
+    try { res.json(scanGeneratedChartSimilarity(req.body)); }
+    catch (e) {
+      if(e instanceof ChartSimilarityError) throw new ApiFailure(422,e.code,e.message);
+      throw e;
+    }
+  }));
+  app.post('/api/v2/chart-calendar',wrap(async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    if(process.env.STRAGY_SIMULATION_CALENDAR!=='1'||process.env.STRAGY_SIMULATION_SESSIONS!=='1'||!simulationEnabled(config)||!localMarketEnabled(config,req)||
+      req.get('origin')!=='http://'+req.get('host')){
+      throw new ApiFailure(403,'LOCAL_CALENDAR_ONLY','Available only in the isolated local simulation.');
+    }
+    const parsed=CalendarQuery.safeParse(req.body);
+    if(!parsed.success)throw new ApiFailure(422,'INVALID_CALENDAR_QUERY','Choose the session, interval, time zone, price cutoff, knowledge time and shape.');
+    const {scanChartCalendar}=await import('./backtest/chartSession');
+    try{res.json(scanChartCalendar(parsed.data));}
+    catch{throw new ApiFailure(503,'CALENDAR_SIMULATION_UNAVAILABLE','Unverified simulation. No interval or price history was substituted.');}
+  }));
+  app.post('/api/v2/chart-session',wrap(async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    if(process.env.STRAGY_SIMULATION_SESSIONS!=='1'||!simulationEnabled(config)||!localMarketEnabled(config,req)||
+      req.get('origin')!=='http://'+req.get('host')){
+      throw new ApiFailure(403,'LOCAL_SESSIONS_ONLY','Available only in the isolated local simulation.');
+    }
+    const parsed=SessionQuery.safeParse(req.body);
+    if(!parsed.success)throw new ApiFailure(422,'INVALID_SESSION_QUERY','Choose the session, interval, time zone, price cutoff, knowledge time and shape.');
+    const {scanChartSession}=await import('./backtest/chartSession');
+    try{res.json(scanChartSession(parsed.data));}
+    catch{throw new ApiFailure(503,'SESSION_SIMULATION_UNAVAILABLE','Unverified simulation. No interval or price history was substituted.');}
+  }));
+  app.post('/api/v2/chart-events',wrap(async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    if(process.env.STRAGY_SIMULATION_EVENTS!=='1'||!simulationEnabled(config)||!localMarketEnabled(config,req)||
+      req.get('origin')!=='http://'+req.get('host')){
+      throw new ApiFailure(403,'LOCAL_EVENTS_ONLY','Available only in the isolated local simulation.');
+    }
+    const parsed=EventQuery.safeParse(req.body);
+    if(!parsed.success)throw new ApiFailure(422,'INVALID_EVENT_QUERY','Choose supported price and knowledge dates, a price basis and reviewed shape.');
+    const {scanChartEvents}=await import('./backtest/chartEvents');
+    try{res.json(scanChartEvents(parsed.data));}
+    catch{throw new ApiFailure(503,'EVENT_SIMULATION_UNAVAILABLE','Unverified simulation. No roster or price history was substituted.');}
+  }));
+  app.post('/api/v2/chart-simulation', wrap(async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    if(!simulationEnabled(config)||!localMarketEnabled(config,req)||req.get('origin')!=='http://'+req.get('host')){
+      throw new ApiFailure(403,'LOCAL_SIMULATION_ONLY','This simulation is limited to the isolated demo workspace.');
+    }
+    const input=SimulationQuery.safeParse(req.body);
+    if(!input.success)throw new ApiFailure(422,'INVALID_SIMULATION','Choose a listed daily simulation snapshot, shape and optional confirmed rule.');
+    const replay=historyConfigured()&&input.data.asOf===snapshots[0];
+    if(replay!==Boolean(input.data.asKnownOn))throw new ApiFailure(422,'SIMULATION_DATE_REQUIRED',
+      'Choose a supported knowledge date for the historical simulation. No snapshot was substituted.');
+    const controller=new AbortController();
+    res.once('close',()=>controller.abort());
+    const result=await runSimulation(input.data,controller.signal).catch(()=>{
+      throw new ApiFailure(503,'SIMULATION_UNAVAILABLE','No verified simulation was returned. Nothing was substituted.');
+    });
+    if(!result)throw new ApiFailure(429,'SIMULATION_BUSY','A simulation is already in progress. No search was queued.');
+    res.json(result);
+  }));
+  const activeTools = new Set<string>();
+  app.post('/api/v2/market-tools', wrap(async (req, res) => {
+    if (!localMarketEnabled(config, req) || req.get('origin') !== 'http://' + req.get('host')) {
+      throw new ApiFailure(403, 'LOCAL_DEMO_ONLY', 'Available only in the isolated demo workspace.');
+    }
+    const key = parse(z.uuid(), req.get('Idempotency-Key'));
+    const input = parse(z.strictObject({request:z.string().trim().min(1).max(4000), trusted:z.boolean().default(false)}), req.body);
+    const planning = req.get('X-Stragy-AI-Consent') === 'yes';
+    if (planning && (!gate || !privateChatAvailable || req.get('X-Stragy-AI-Provider') !== 'openrouter'
+      || !tokenMatches(req.get('X-Stragy-AI-Access') ?? '', accessToken))) {
+      throw new ApiFailure(403, 'AI_LOCKED', 'Unlock private AI or choose a direct tool.');
+    }
+    if (activeTools.has(key)) throw new ApiFailure(409, 'DUPLICATE_ACTION', 'This action has already been received. It was not repeated.');
+    activeTools.add(key);
+    if (activeTools.size > 256) activeTools.delete(activeTools.values().next().value!);
+    res.setHeader('Cache-Control','no-store');
+    const controller = new AbortController();
+    res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+    res.json(await runMarketCommand({...input,fixtureLab:deps.fixtureLab,allowPlanning:planning,key,jobs:deps.jobs,signal:controller.signal}));
+  }));
+  app.post('/api/v2/research-chat', wrap(async (req, res) => {
+    if (!gate || req.get('X-Stragy-AI-Consent') !== 'yes') return res.json(await researchChat(req.body));
+    const supplied = req.get('X-Stragy-AI-Access') ?? '';
+    if (!privateChatAvailable || !tokenMatches(supplied, accessToken)) {
+      throw new ApiFailure(403, 'AI_LOCKED', 'Private AI is locked. Check your Stragy passphrase or turn off private AI.');
+    }
+    return res.json(await openRouterConsent.run('allowed', () => researchChat(req.body)));
+  }));
   app.post('/api/ai/scan-live', (_req, _res, next) => next(new ApiFailure(422, 'EXPLICIT_SCAN_REQUIRED', 'Build or select a validated strategy and request a scan explicitly.')));
   app.get('/api/web/search', (req, res) => { const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 200) : ''; const pattern = PATTERN_LIBRARY.find(p => p.keywords.some(k => q.toLowerCase().includes(k))); res.json({ query: q, method: 'local_reference', source: 'Bundled pattern library, not web search', abstract: pattern?.summary ?? 'No matching local reference.', details: pattern?.description ?? '', family: pattern?.family }); });
   app.get('/api/strategies', (_req, res) => res.json({ success: true, strategies: repository.listStrategies().map(r => ({ ...r.strategy, savedRevision: r.revision })), persistence: config.STORAGE_MODE }));
@@ -169,6 +291,7 @@ export async function createApp(deps: AppDependencies = {}) {
     res.status(status).json({ success: false, error: { code, message, requestId: res.locals.requestId, retryable: [429, 503, 504].includes(status), ...(err instanceof ApiFailure && err.details ? { fieldErrors: err.details } : {}) } });
   });
   app.use((req, res, next) => { if (/\.(?:cjs|map)$|(?:^|\/)\.env|(?:^|\/)server(?:\/|\.)/i.test(req.path)) return res.status(404).end(); next(); });
+  app.use('/.stragy-fixture-lab-v1', (_req,res) => { res.status(404).end(); });
   if (deps.enableVite && config.NODE_ENV !== 'production') { const { createServer } = await import('vite'); const vite = await createServer({ server: { middlewareMode: true }, appType: 'spa' }); app.use(vite.middlewares); }
   else if (config.NODE_ENV === 'production') { const client = path.join(process.cwd(), 'dist/client'); app.use(express.static(client, { dotfiles: 'deny', index: false })); app.get('*', (_req, res) => res.sendFile(path.join(client, 'index.html'))); }
   return app;

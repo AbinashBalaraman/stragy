@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { IndianCostBreakdown, CostModelConfig } from '../../shared/strategy/types';
 import { Receipt } from 'lucide-react';
 import { FinanceTooltip } from '../common/Tooltip';
@@ -11,6 +11,7 @@ interface IndianCostWaterfallProps {
   netPnl?: number;
   tradesCount?: number;
   tradeType?: 'DELIVERY' | 'INTRADAY';
+  initialDetailsShown?: boolean;
 }
 
 export const IndianCostWaterfall: React.FC<IndianCostWaterfallProps> = ({
@@ -20,8 +21,10 @@ export const IndianCostWaterfall: React.FC<IndianCostWaterfallProps> = ({
   grossPnl,
   netPnl,
   tradesCount,
-  tradeType
+  tradeType,
+  initialDetailsShown = false
 }) => {
+  const [detailsShown, setDetailsShown] = useState(initialDetailsShown);
   const effectiveCosts: IndianCostBreakdown = costs || costBreakdown || {
     stt: 0,
     gst: 0,
@@ -105,6 +108,9 @@ export const IndianCostWaterfall: React.FC<IndianCostWaterfallProps> = ({
       </div>
 
       <p className="text-xs text-amber-300">Rates are not certified. DP and broker-specific charges are excluded. Gross P&amp;L already includes slippage; net P&amp;L subtracts cash-debited fees only.</p>
+      <button type="button" aria-expanded={detailsShown}
+        className="text-xs underline text-[#a8c7fa]"
+        onClick={() => setDetailsShown(shown => !shown)}>{detailsShown ? 'Hide' : 'Show'} fee explanations</button>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
         {items.map((item, idx) => (
           <div key={idx} className="p-3 bg-[#141417] border border-[rgba(236,236,237,0.08)] rounded-xl space-y-1">
@@ -120,6 +126,7 @@ export const IndianCostWaterfall: React.FC<IndianCostWaterfallProps> = ({
               </span>
               <span className="text-[10px] text-neutral-500 font-mono">{item.rate}</span>
             </div>
+            {detailsShown && <p className="text-xs text-neutral-400">{item.tooltip}</p>}
           </div>
         ))}
       </div>

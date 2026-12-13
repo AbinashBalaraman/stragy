@@ -3,6 +3,7 @@ import { ResearchChatInputSchema, parseResearchChatResponse, type ResearchChatRe
 import { validateStrategy } from '../../shared/strategy/schema';
 import { createProposal, describeConfigState, type AIServiceDeps } from './proposals';
 import { handleAIChat, screenForDialogue } from './copilot';
+import { CONTEXT_TOOL, readContext } from './contextTool';
 import { callProvider, resolveAIConfig } from './provider';
 import { boundHistory, parseModelJson, sanitizeText, strictValidateStrategy } from './validation';
 
@@ -14,6 +15,20 @@ export async function researchChat(raw: unknown, deps: AIServiceDeps = {}): Prom
   const input=parsed.data, rev=input.originatingRevision??null, message=sanitizeText(input.message,4000).replace(/over[ -]+bought/gi,'overbought').replace(/over[ -]+sold/gi,'oversold');
   const cfg=deps.config??resolveAIConfig(deps.env??process.env), d={...deps,config:cfg};
   const base={schemaVersion:1 as const,originatingRevision:rev,warnings:[] as string[]};
+  if (/^(?:\/context|use the get_research_context tool)[.!]?$/i.test(message)) {
+    if (!cfg.ready) return unavailable(describeConfigState(cfg),rev);
+    if (!input.currentStrategy) return unavailable('A validated workspace is required for this context check.',rev);
+    const result = await callProvider(cfg,{
+      tool: CONTEXT_TOOL, json:false,
+      system:'Call get_research_context exactly once with an empty object. Do not answer with text.',
+      user:'{"request":"read_context"}',
+    }, {fetch:deps.fetch,budget:deps.budget});
+    if (!result.ok) return unavailable(result.message,rev);
+    if (result.tool !== CONTEXT_TOOL) return unavailable('No valid context call was returned.',rev);
+    return parseResearchChatResponse({...base,kind:'conversation',method:'external_ai',
+      message:readContext(input.currentStrategy,input.screenContext),
+      provider:{name:CONTEXT_TOOL,model:cfg.model,aiGenerated:false}});
+  }
   const scanForbidden=/\b(?:do\s+not|don't|never)\s+(?:(?:run|execute)\s+)?(?:a\s+)?(?:stock\s+)?(?:scan|screen)\b/i.test(message);
   const wantsScreen=!scanForbidden&&/\b(find|screen|scan|stocks|which stocks|nifty\s*50)\b/i.test(message);
   if(wantsScreen){

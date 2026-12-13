@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { StrategyAST, OHLCVBar, BacktestResponse, TradeRecord, EquityPoint, IndianCostBreakdown } from '../../shared/strategy/types';
 import { validateStrategy } from '../../shared/strategy/schema';
-import { calculateAllIndicators, calcATR } from './indicators';
+import { calculateAllIndicators, calcATR, minimumResearchEntryBars } from './indicators';
 import { calculateFillCosts, aggregateCosts, type FeeSchedule } from './indianCosts';
 import { computeMetrics } from './metrics';
 import { buildRobustnessSuite, unavailableRobustness } from './robustness';
@@ -35,6 +35,12 @@ export function simulate(raw: StrategyAST, inputBars: OHLCVBar[], options: Backt
   const trades: TradeRecord[] = [], equityCurve: EquityPoint[] = [], fillCosts: IndianCostBreakdown[] = [];
   const ledger: NonNullable<BacktestResponse['ledger']> = [];
   const warnings = [...(parsed.warnings ?? []), 'Single-symbol long-only daily cash-funded market-order research; no partial fills, borrow, dividends, or verified point-in-time universes.', 'Benchmark is this instrument buy-and-hold, not a market index.'];
+  const requiredHistory = minimumResearchEntryBars(strategy);
+  if (requiredHistory > start + 1) {
+    warnings.push(requiredHistory > end
+      ? `This window never reaches the ${requiredHistory}-bar warm-up required for the selected research indicators. No qualifying entry can be established.`
+      : `Research indicators require up to ${requiredHistory} bars of warm-up. Not all evaluated sessions are eligible for entry.`);
+  }
   if (strategy.costs.applyIndianTaxes && !options.feeSchedule?.verified) warnings.push('Illustrative unverified fee schedule: not certified current/historical statutory charges; DP and other broker-specific charges are excluded.');
   if ((bars[end - 1].timestamp - bars[start].timestamp) / 86400000 < 365) warnings.push('Short-horizon annualized metrics can be unstable.');
   let cash = initialCapital, peak = initialCapital, position: Position | null = null, pendingEntry = false;
@@ -115,7 +121,7 @@ export function simulate(raw: StrategyAST, inputBars: OHLCVBar[], options: Backt
     }
     if (i < end - 1) {
       if (position && !pendingExit && evaluateRuleSet(strategy.rules.exit, i, series)) pendingExit = 'RULE_EXIT';
-      else if (!position && !halted && evaluateRuleSet(strategy.rules.entry, i, series)) pendingEntry = true;
+      else if (!position && !halted && i + 1 >= requiredHistory && evaluateRuleSet(strategy.rules.entry, i, series)) pendingEntry = true;
     }
   }
   if (ambiguousBars) warnings.push(ambiguousBars + ' bars touched stop and target; adverse stop-first OHLC ambiguity policy applied.');

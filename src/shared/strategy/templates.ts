@@ -1,4 +1,4 @@
-import { StrategyAST } from './types';
+import type { StrategyAST, RuleNode } from './types';
 import { getSymbolByTicker } from '../data/symbols';
 
 const defaultInstrument = getSymbolByTicker('RELIANCE');
@@ -13,6 +13,54 @@ export interface StrategyTemplateItem {
   suitability: string;
   expectedWinRate: string;
   strategy: StrategyAST;
+}
+
+
+/** Two descriptive presets, adapted to Stragy's local research engine. */
+function rsiTrendlinePreset(recent: boolean): StrategyTemplateItem {
+  const id = recent ? 'rsi_trendline_breakout_recent' : 'rsi_trendline_breakout_near_lows';
+  const name = recent ? 'RSI Trendline Breakout, Last 5 Sessions' : 'RSI Downtrend-Line Breakout Near Lows';
+  const rsi = 'dailyRsi';
+  const line = 'fallingRsi_line';
+  const prior = (bars: number): NonNullable<RuleNode['lookback']> => ({ bars, includeCurrent: false, match: 'any' });
+  const description = recent
+    ? 'Looks for RSI above falling resistance now, after at least one reading at or below resistance in the prior five completed sessions.'
+    : 'Looks for RSI to cross above falling resistance on the decision session, after at least one reading below it in the prior three sessions.';
+  return {
+    id, name, category: 'Mean Reversion', description,
+    suitability: 'Daily equity research; requires a long price history and a qualifying prior RSI peak.',
+    expectedWinRate: 'Unverified; backtest on an explicitly labeled data snapshot',
+    strategy: {
+      name,
+      description: description + ' Both presets also require prior RSI weakness, RSI above its signal average, and price near its 250-bar low.',
+      version: 1,
+      universe: { symbolId: DEFAULT_SYMBOL_ID, timeframe: '1D' },
+      indicators: [
+        { id: rsi, type: 'RSI', params: { period: 14 } },
+        { id: 'rsiSignal', type: 'RSI_SMA', params: { rsiPeriod: 14, period: 14 } },
+        { id: 'fallingRsi', type: 'RSI_TRENDLINE', params: { rsiPeriod: 14, minSpan: 30, maxSpan: 180, anchorMin: 60 } },
+        { id: 'distanceFromLow', type: 'PCT_ABOVE_LOW', params: { period: 250 } },
+        { id: 'halfYearChange', type: 'PCT_CHANGE', params: { period: 126 } },
+      ],
+      rules: {
+        entry: [
+          { id: 'previousWeakness', leftIndicator: rsi, operator: 'lt', rightValue: 36, lookback: prior(10) },
+          { id: 'aboveResistance', leftIndicator: rsi, operator: recent ? 'gt' : 'crossesAbove', rightIndicator: line },
+          { id: 'historicalResistance', leftIndicator: rsi, operator: recent ? 'lte' : 'lt', rightIndicator: line, lookback: prior(recent ? 5 : 3) },
+          { id: 'aboveSignal', leftIndicator: rsi, operator: 'gt', rightIndicator: 'rsiSignal' },
+          { id: 'nearLow', leftIndicator: 'distanceFromLow', operator: 'lt', rightValue: 15 },
+          { id: 'modestPriceChange', leftIndicator: 'halfYearChange', operator: 'lt', rightValue: 5 },
+        ],
+        exit: [{ id: 'rsiExit', leftIndicator: rsi, operator: 'gt', rightValue: 65 }],
+      },
+      risk: {
+        stopLoss: { type: 'percent', value: 2.5 }, takeProfit: { type: 'percent', value: 7 }, trailingStop: null,
+        positionSizing: { type: 'fixedFraction', fraction: 0.15 }, maxDrawdownCutoff: 12,
+      },
+      execution: { allowLong: true, allowShort: false, orderType: 'MARKET' },
+      costs: { slippageBps: 5, brokerageFlat: 20, tradeType: 'DELIVERY', applyIndianTaxes: true },
+    },
+  };
 }
 
 export const STRATEGY_TEMPLATES: StrategyTemplateItem[] = [
@@ -307,5 +355,7 @@ export const STRATEGY_TEMPLATES: StrategyTemplateItem[] = [
       execution: { allowLong: true, allowShort: false, orderType: 'MARKET' },
       costs: { slippageBps: 5, brokerageFlat: 20, tradeType: 'DELIVERY', applyIndianTaxes: true }
     }
-  }
+  },
+  rsiTrendlinePreset(false),
+  rsiTrendlinePreset(true),
 ];

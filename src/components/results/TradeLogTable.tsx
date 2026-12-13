@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import type { VisitorTradeFilter } from '../../client/visitorAnalytics';
 import { netTradeReturnPct } from '../../client/runEvidence';
 import { formatNumber } from '../../client/format';
 import { TradeRecord, SymbolMeta } from '../../shared/strategy/types';
@@ -7,11 +8,16 @@ import { ArrowUpRight, ArrowDownRight } from 'lucide-react';
 interface TradeLogTableProps {
   trades: TradeRecord[];
   symbol?: SymbolMeta;
+  initialFilter?: VisitorTradeFilter;
+  initialPage?: number;
 }
 
-export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
-  const [filter, setFilter] = useState<'ALL' | 'WINS' | 'LOSSES' | 'FLAT'>('ALL');
-  const [currentPage, setCurrentPage] = useState(1);
+export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades, initialFilter = 'ALL', initialPage = 1 }) => {
+  const [filter, setFilter] = useState<VisitorTradeFilter>(initialFilter);
+  const [currentPage, setCurrentPage] = useState(initialPage);
+  const [visitorPaging, setVisitorPaging] = useState(initialPage > 1);
+  const goToPage = (page: number) => { setVisitorPaging(false); setCurrentPage(page); };
+  const chooseFilter = (value: VisitorTradeFilter) => { setFilter(value); goToPage(1); };
   const pageSize = 10;
 
   const filteredTrades = trades.filter(t => {
@@ -22,7 +28,8 @@ export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
   });
 
   const totalPages = Math.ceil(filteredTrades.length / pageSize) || 1;
-  const page = Math.min(currentPage, totalPages);
+  const unavailablePage = visitorPaging && currentPage > totalPages;
+  const page = unavailablePage ? 1 : Math.min(currentPage, totalPages);
   const paginatedTrades = filteredTrades.slice((page - 1) * pageSize, page * pageSize);
 
   const getExitReasonBadge = (reason: TradeRecord['exitReason']) => {
@@ -53,29 +60,33 @@ export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
         <div className="flex items-center gap-1.5 bg-[#1e1e21] p-1 rounded-xl border border-[rgba(236,236,237,0.08)] text-xs">
           <button
             type="button"
-            onClick={() => { setFilter('ALL'); setCurrentPage(1); }}
+            aria-pressed={filter === 'ALL'}
+            onClick={() => chooseFilter('ALL')}
             className={`px-3 py-1 rounded-lg font-semibold transition-all ${filter === 'ALL' ? 'bg-[#a8c7fa] text-[#101012] font-bold shadow-sm' : 'text-neutral-400 hover:text-white'}`}
           >
             All ({trades.length})
           </button>
           <button
             type="button"
-            onClick={() => { setFilter('WINS'); setCurrentPage(1); }}
+            aria-pressed={filter === 'WINS'}
+            onClick={() => chooseFilter('WINS')}
             className={`px-3 py-1 rounded-lg font-semibold transition-all ${filter === 'WINS' ? 'bg-[#a8c7fa] text-[#101012] font-bold shadow-sm' : 'text-neutral-400 hover:text-white'}`}
           >
             Wins ({trades.filter(t => t.netPnl > 0).length})
           </button>
           <button
             type="button"
-            onClick={() => { setFilter('LOSSES'); setCurrentPage(1); }}
+            aria-pressed={filter === 'LOSSES'}
+            onClick={() => chooseFilter('LOSSES')}
             className={`px-3 py-1 rounded-lg font-semibold transition-all ${filter === 'LOSSES' ? 'bg-rose-500 text-white font-bold shadow-sm' : 'text-neutral-400 hover:text-white'}`}
           >
             Losses ({trades.filter(t => t.netPnl < 0).length})
           </button>
-          <button type="button" aria-pressed={filter === 'FLAT'} onClick={() => { setFilter('FLAT'); setCurrentPage(1); }} className="rounded px-3 py-1 text-neutral-300">Flat ({trades.filter(t => t.netPnl === 0).length})</button>
+          <button type="button" aria-pressed={filter === 'FLAT'} onClick={() => chooseFilter('FLAT')} className="rounded px-3 py-1 text-neutral-300">Flat ({trades.filter(t => t.netPnl === 0).length})</button>
         </div>
       </div>
 
+      {unavailablePage && <p role="status" className="text-xs text-amber-200">Page {currentPage} is not available for this filter. Showing page 1 of {totalPages}.</p>}
       {/* Table */}
       <div className="overflow-x-auto">
         <table className="w-full text-xs text-left">
@@ -138,14 +149,14 @@ export const TradeLogTable: React.FC<TradeLogTableProps> = ({ trades }) => {
           <div className="flex gap-1.5">
             <button
               disabled={page <= 1}
-              onClick={() => setCurrentPage(page - 1)}
+              onClick={() => goToPage(page - 1)}
               className="px-3 py-1 rounded bg-[#1e1e21] disabled:opacity-40 text-[#ececed]"
             >
               Previous
             </button>
             <button
               disabled={page >= totalPages}
-              onClick={() => setCurrentPage(page + 1)}
+              onClick={() => goToPage(page + 1)}
               className="px-3 py-1 rounded bg-[#1e1e21] disabled:opacity-40 text-[#ececed]"
             >
               Next

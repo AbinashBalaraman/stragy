@@ -11,11 +11,16 @@
  *  - the key never appears in status, errors, or enumerable config properties
  */
 
+import { z } from 'zod';
+import { MARKET_TOOL_NAMES, marketToolDefinitions, type MarketToolName } from '../../shared/contracts/market-tools';
+import { CONTEXT_TOOL, contextToolRequest, isContextCall } from './contextTool';
+import { openRouterConsent } from './consent';
+import { OPENROUTER_MUSE_FREE, verifyOpenRouterFree } from './openRouterFree';
 import { verifyFreeModel, VERIFIED_FREE_MODEL, VERIFIED_FREE_MODELS } from './freeModel';
 export type AIProviderName = 'none' | 'gemini' | 'openai' | 'openrouter' | 'deepseek' | 'tokenrouter';
 export const AI_PROVIDERS: readonly AIProviderName[] = ['none', 'gemini', 'openai', 'openrouter', 'deepseek', 'tokenrouter'];
 
-export type AIConfigState = 'disabled' | 'missing_key' | 'missing_model' | 'invalid_model' | 'invalid_provider' | 'ready';
+export type AIConfigState = 'locked' | 'disabled' | 'missing_key' | 'missing_model' | 'invalid_model' | 'invalid_provider' | 'ready';
 
 export type FetchLike = (input: string, init?: any) => Promise<any>;
 export type EnvLike = Record<string, string | undefined>;
@@ -121,6 +126,8 @@ export function resolveAIConfig(env: EnvLike = process.env): AIRuntimeConfig {
   };
 
   if (!(AI_PROVIDERS as readonly string[]).includes(rawProvider)) return build('none', null, 'invalid_provider');
+  const consent = openRouterConsent.getStore();
+  if (rawProvider === 'openrouter' && consent && consent !== 'allowed') return build('none', null, consent);
   if (rawProvider === 'none') return build('none', null, 'disabled');
 
   const provider = rawProvider as Exclude<AIProviderName, 'none'>;
@@ -147,7 +154,23 @@ export type ProviderErrorCode =
   | 'not_configured' | 'budget_exceeded' | 'request_too_large' | 'timeout' | 'network_error'
   | 'http_error' | 'response_too_large' | 'invalid_response' | 'empty_response' | 'refusal' | 'cost_not_approved';
 
-export interface ProviderCallSuccess { ok: true; text: string; provider: AIProviderName; model: string }
+// Decode exactly one model-selected call as untrusted data. The planner
+// separately validates its arguments against the selected local schema.
+const marketToolReply = z.object({
+  error:z.never().optional(),
+  choices:z.tuple([z.object({
+    finish_reason:z.literal('tool_calls'),
+    message:z.object({
+      role:z.literal('assistant').optional(), content:z.literal('').nullish(),
+      refusal:z.null().optional(), function_call:z.null().optional(),
+      tool_calls:z.tuple([z.object({
+        id:z.string().min(1).max(256), type:z.literal('function'), index:z.literal(0).optional(),
+        function:z.object({name:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),arguments:z.string().min(2).max(16384)}).strict(),
+      }).strict()]),
+    }),
+  })]),
+});
+export interface ProviderCallSuccess { ok: true; text: string; marketCall?: {name:string; arguments:string}; tool?: typeof CONTEXT_TOOL; provider: AIProviderName; model: string }
 export interface ProviderCallFailure { ok: false; code: ProviderErrorCode; message: string; status?: number }
 export type ProviderCallResult = ProviderCallSuccess | ProviderCallFailure;
 
@@ -156,6 +179,10 @@ export interface ProviderRequest {
   /** Single user message containing JSON-encoded untrusted data. */
   user: string;
   json: boolean;
+  tool?: typeof CONTEXT_TOOL;
+  marketPlan?: true;
+  candidates?: readonly MarketToolName[];
+  argumentNames?: readonly string[];
 }
 
 /** Rolling-window request budget. Injectable for tests. */
@@ -179,8 +206,57 @@ export interface ProviderDeps {
   budget?: RequestBudget;
 }
 
+// Display only a derived, bounded delay. Provider bodies and raw headers
+// never appear in UI messages, and no timer schedules another request.
+function openRouterLimit(headers: Headers | undefined): string {
+  let seconds = 0;
+  try {
+    const value = headers?.get('retry-after')?.trim();
+    if (value && value.length <= 32) {
+      if (/^[0-9]{1,5}$/.test(value)) seconds = Number(value);
+      else if (value.length === 29) {
+        const date = new Date(value);
+        if (date.toUTCString() === value) seconds = Math.ceil((date.getTime() - Date.now()) / 1000);
+      }
+    }
+  } catch { /* An invalid header should not hide the HTTP status. */ }
+  const hint = seconds >= 1 && seconds <= 86400
+    ? 'Try again manually in ' + seconds + (seconds === 1 ? ' second.' : ' seconds.')
+    : 'Try again manually later.';
+  return 'OpenRouter is rate-limited (HTTP 429). ' + hint + ' No automatic retry or model switch was made.';
+}
+
 function fail(code: ProviderErrorCode, message: string, status?: number): ProviderCallFailure {
   return { ok: false, code, message, ...(status !== undefined ? { status } : {}) };
+}
+
+// Project each candidate schema onto the *authorized input names* and the
+// minimum fields for relevant alternatives. Never send fabricated defaults,
+// a value constraint that supplies the answer, or a pre-chosen function.
+// Full contract validation and exact intent comparison still follow inference.
+function planningTools(req:ProviderRequest) {
+  const tools=marketToolDefinitions(req.candidates);
+  const names=req.argumentNames;
+  if(!req.candidates||!names)return tools;
+  const core:Partial<Record<MarketToolName,readonly string[]>>={
+    market_quote:['tickers'], market_symbols:['query'], market_parse:['rule'],
+    market_strategy:['id'],
+  };
+  return tools.map(tool=>{
+    const f=tool.function;
+    const schema=f.parameters as {properties?:Record<string,unknown>;required?:string[]};
+    const allowed=new Set([...names,...(schema.required??[]),...(core[f.name]??[])]);
+    const entries=Object.entries(schema.properties??{}).filter(([k])=>allowed.has(k));
+    const properties=Object.fromEntries(entries.map(([name,value])=>{
+      // Use portable scalar descriptions for a model. Real validation includes
+      // syntax, ranges, dates, cross-field constraints and full equality.
+      const v=value as {type?:string;items?:{type?:string}};
+      if(v.type==='array')return [name,{type:'array',items:{type:v.items?.type??'string'}}];
+      return [name,v.type?{type:v.type}:value];
+    }));
+    const required=entries.filter(([k])=>names.includes(k)||schema.required?.includes(k)).map(([k])=>k);
+    return {type:tool.type, function:{...f,parameters:{type:'object',properties,required,additionalProperties:false}}};
+  });
 }
 
 export function buildProviderPayload(cfg: AIRuntimeConfig, req: ProviderRequest): { url: string; headers: Record<string, string>; body: string } {
@@ -204,6 +280,13 @@ export function buildProviderPayload(cfg: AIRuntimeConfig, req: ProviderRequest)
     headers.Authorization = `Bearer ${cfg.apiKey}`;
     payload = {
       model: cfg.model,
+      // One explicit free variant only; never send a models fallback array.
+      ...(cfg.provider === 'openrouter' && cfg.costPolicy === 'free-only' ? {
+        ...(req.tool === CONTEXT_TOOL ? contextToolRequest : {}),
+        ...(req.marketPlan ? { tools:planningTools(req), tool_choice:'auto' } : {}),
+        ...(cfg.model === OPENROUTER_MUSE_FREE ? { reasoning: { effort: 'minimal', exclude: true } } : {}),
+        provider: { allow_fallbacks: false, require_parameters: true, max_price: { prompt: 0, completion: 0, request: 0 } },
+      } : {}),
       messages: [{ role: 'system', content: req.system }, { role: 'user', content: req.user }],
       temperature: 0.2,
       ...(cfg.provider === 'openai' ? { max_completion_tokens: cfg.maxOutputTokens } : { max_tokens: cfg.maxOutputTokens }),
@@ -238,7 +321,13 @@ function extractText(provider: AIProviderName, data: any): ProviderCallFailure |
  * provider or model. All failures are returned as values with key-free messages.
  */
 export async function callProvider(cfg: AIRuntimeConfig, req: ProviderRequest, deps: ProviderDeps = {}): Promise<ProviderCallResult> {
+  const consent = openRouterConsent.getStore();
+  if (cfg.provider === 'openrouter' && consent && consent !== 'allowed') return fail('not_configured', 'External AI is locked.');
   if (!cfg.ready || cfg.provider === 'none' || !cfg.model) return fail('not_configured', 'External AI is not configured.');
+  if (req.marketPlan && (req.tool || MARKET_TOOL_NAMES.length !== 12)) return fail('not_configured', 'The local market tools are not configured.');
+  if ((req.tool || req.marketPlan) && ((req.tool && req.tool !== CONTEXT_TOOL) || cfg.provider !== 'openrouter' || cfg.costPolicy !== 'free-only' || req.json || consent !== 'allowed')) {
+    return fail('not_configured', 'This tool needs an unlocked, free OpenRouter conversation.');
+  }
   const fetchImpl: FetchLike | undefined = deps.fetch ?? (globalThis.fetch as FetchLike | undefined);
   if (!fetchImpl) return fail('network_error', 'No fetch implementation available.');
 
@@ -257,7 +346,15 @@ export async function callProvider(cfg: AIRuntimeConfig, req: ProviderRequest, d
   });
 
   const work = (async (): Promise<ProviderCallResult> => {
-    if (cfg.costPolicy === 'free-only' && (cfg.provider !== 'tokenrouter' || !await verifyFreeModel(fetchImpl, cfg.model!, controller.signal))) return fail('cost_not_approved', 'No AI request was sent: the selected model could not be verified as zero-priced. Paid usage and paid fallbacks are disabled.');
+    if (cfg.costPolicy === 'free-only') {
+      const verify = cfg.provider === 'tokenrouter' ? verifyFreeModel
+        : cfg.provider === 'openrouter' ? verifyOpenRouterFree : undefined;
+      let limit: string | undefined;
+      const verified = verify && await verify(fetchImpl, cfg.model!, controller.signal, req.tool === CONTEXT_TOOL || !!req.marketPlan,
+        headers => { limit = openRouterLimit(headers); });
+      if (!verified && limit) return fail('cost_not_approved', 'No AI prompt was sent. ' + limit, 429);
+      if (!verified) return fail('cost_not_approved', 'No AI request was sent: the selected model could not be verified as zero-priced. Paid usage and paid fallbacks are disabled.');
+    }
     if (controller.signal.aborted) return fail('timeout', 'AI pricing verification timed out. No completion was requested.');
     let res: any;
     try {
@@ -269,6 +366,7 @@ export async function callProvider(cfg: AIRuntimeConfig, req: ProviderRequest, d
     if (!res || typeof res.status !== 'number' && res.ok === undefined) return fail('invalid_response', 'Malformed provider response.');
     if (!res.ok) {
       try { await res.body?.cancel?.(); } catch { /* best-effort release */ }
+      if (cfg.provider === 'openrouter' && res.status === 429) return fail('http_error', openRouterLimit(res.headers), 429);
       return fail('http_error', res.status === 403 ? 'AI provider refused access (HTTP 403). Check the configured key\'s model permissions. No alternate or paid model was used.' : `AI provider returned HTTP ${res.status ?? 'error'}.`, res.status);
     }
     let raw: string;
@@ -301,6 +399,25 @@ export async function callProvider(cfg: AIRuntimeConfig, req: ProviderRequest, d
     if (Buffer.byteLength(raw, 'utf8') > AI_LIMITS.maxResponseBytes) return fail('response_too_large', 'AI response exceeds the size limit.');
     let data: any;
     try { data = JSON.parse(raw); } catch { return fail('invalid_response', 'Provider response was not JSON.'); }
+    if (cfg.provider === 'openrouter' && cfg.costPolicy === 'free-only') {
+      if (data?.error?.code === 429) return fail('http_error', openRouterLimit(res.headers), 429);
+      const choice = data?.choices?.[0];
+      if (choice?.finish_reason === 'length') return fail('invalid_response', 'The selected model stopped at its output limit. No partial result was used.');
+      if (req.marketPlan) {
+        const checked = marketToolReply.safeParse(data);
+        if (!checked.success) return fail('invalid_response', 'Specify one market task with its required inputs, or use a direct tool name and JSON arguments. No tool ran.');
+        const marketCall = checked.data.choices[0].message.tool_calls[0].function;
+        if (!(req.candidates ?? MARKET_TOOL_NAMES).some(name => name === marketCall.name)) return fail('invalid_response', 'The selected tool is unavailable. No tool ran.');
+        return {ok:true, text:'', marketCall, provider:cfg.provider, model:cfg.model!};
+      }
+      if (req.tool === CONTEXT_TOOL) {
+        if (!isContextCall(data)) return fail('invalid_response', 'The model did not return exactly one valid context call. No tool ran.');
+        return {ok:true, text:'', tool:CONTEXT_TOOL, provider:cfg.provider, model:cfg.model!};
+      }
+      if (choice?.finish_reason === 'tool_calls' || choice?.message?.tool_calls?.length || choice?.message?.function_call) {
+        return fail('invalid_response', 'An unexpected tool request was rejected. No action was taken.');
+      }
+    }
     const extracted = extractText(cfg.provider, data);
     if ('ok' in extracted) return extracted;
     return { ok: true, text: extracted.text, provider: cfg.provider, model: cfg.model! };

@@ -3,10 +3,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { BacktestResponse, OHLCVBar, StrategyAST } from '../../shared/strategy/types';
 import type { BacktestOptions } from '../backtest/engine';
-import type { UniverseScanResponse } from '../backtest/scanner';
+import type { GeneratedCacheScanScope, UniverseScanResponse } from '../backtest/scanner';
+import type { StageGeneratedDemoCacheOptions } from '../backtest/demoCacheSnapshot';
 import type { MarketSnapshot } from '../backtest/marketSnapshot';
 export interface BacktestPayload { kind?: 'backtest'; strategy: StrategyAST; bars: OHLCVBar[]; provenance?: unknown; options?: BacktestOptions; }
-export interface ScanPayload { kind: 'scan'; strategy: StrategyAST; universe: string; asOf?: string; mode: 'demo' | 'real'; limit?: number; offset?: number; }
+export interface ScanPayload { kind: 'scan'; strategy: StrategyAST; universe: string; asOf?: string; mode: 'demo' | 'real'; limit?: number; offset?: number; demoSymbolIds?: number[]; demoCache?: { fixture: StageGeneratedDemoCacheOptions; scope: GeneratedCacheScanScope }; }
 export interface MarketPayload { kind: 'market'; universe: string; asOf?: string; mode: 'demo' | 'real'; }
 export type ResearchPayload = BacktestPayload | ScanPayload | MarketPayload;
 export type ResearchResult = BacktestResponse | UniverseScanResponse | MarketSnapshot;
@@ -74,7 +75,16 @@ export class JobManager {
     return new Promise((resolve, reject) => {
       let worker: Worker;
       let receivedTerminal = false;
-      try { worker = new Worker(this.options.workerPath ?? path.resolve('dist/server/worker.cjs'), { workerData: record.payload, resourceLimits: { maxOldGenerationSizeMb: 128 }, execArgv: ['--preserve-symlinks', '--preserve-symlinks-main'] }); }
+      try {
+        // Generated cache jobs need no inherited provider credentials, even if
+        // the parent has a separately opted-in model or market connection.
+        const isolated = record.payload.kind === 'scan' && Boolean(record.payload.demoCache);
+        worker = new Worker(this.options.workerPath ?? path.resolve('dist/server/worker.cjs'), {
+          workerData: record.payload, resourceLimits: { maxOldGenerationSizeMb: 128 },
+          execArgv: ['--preserve-symlinks', '--preserve-symlinks-main'],
+          ...(isolated ? { env: { DATA_MODE:'demo', MARKET_PROVIDER:'none', AI_PROVIDER:'none', TZ:'Etc/UTC' } } : {}),
+        });
+      }
       catch { reject(new JobError('WORKER_UNAVAILABLE', 'Build the worker artifact before running jobs.', 503)); return; }
       record.stop = () => worker.terminate().then(() => {});
       worker.on('message', message => { if (message?.type === 'progress') progress(String(message.stage)); else if (message?.type === 'result') { receivedTerminal = true; if (!message.result || typeof message.result !== 'object') reject(new JobError('WORKER_EMPTY_RESULT', 'Worker returned no research result.')); else resolve(message.result); } else if (message?.type === 'error') { receivedTerminal = true; reject(new JobError(String(message.code ?? 'SIMULATION_FAILED'), String(message.message ?? 'Simulation failed.').slice(0, 500))); } });

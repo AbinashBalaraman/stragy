@@ -1,4 +1,5 @@
-import { OHLCVBar, IndicatorConfig } from '../../shared/strategy/types';
+import { OHLCVBar, IndicatorConfig, type StrategyAST } from '../../shared/strategy/types';
+import { pctAboveWindowLow, pctCloseChange, priorBarExtreme, projectFallingRsi, rsiSignalAverage } from './researchIndicators';
 import { IndicatorV2Schema, RESERVED_SERIES, legacyOutputNames } from '../../shared/strategy/registry';
 function validPeriod(period: number): void { if (!Number.isInteger(period) || period < 1 || period > 10000) throw new Error('INVALID_INDICATOR_PERIOD'); }
 
@@ -275,12 +276,16 @@ export function calculateAllIndicators(
   series['lowerWick'] = bars.map(b => Math.min(b.open, b.close) - b.low);
 
   const namespace = new Set<string>(RESERVED_SERIES);
+  const cachedRsi = new Map<number, (number | null)[]>();
+  const rsiFor = (period: number) => {
+    let values = cachedRsi.get(period);
+    if (!values) { values = calcRSI(bars, period); cachedRsi.set(period, values); }
+    return values;
+  };
   for (const raw of indicators) {
     const ind = IndicatorV2Schema.parse(raw);
     for (const name of Object.keys(legacyOutputNames(ind))) { if (namespace.has(name)) throw new Error('INDICATOR_NAMESPACE_COLLISION: ' + name); namespace.add(name); }
     const id = ind.id;
-    const type = ind.type;
-    const params = ind.params;
 
     if (ind.type === 'SMA') {
       series[id] = calcSMA(bars, ind.params.period || 20);
@@ -289,7 +294,19 @@ export function calculateAllIndicators(
     } else if (ind.type === 'EMA') {
       series[id] = calcEMA(bars, ind.params.period || 20);
     } else if (ind.type === 'RSI') {
-      series[id] = calcRSI(bars, ind.params.period || 14);
+      series[id] = rsiFor(ind.params.period);
+    } else if (ind.type === 'RSI_SMA') {
+      series[id] = rsiSignalAverage(rsiFor(ind.params.rsiPeriod), ind.params.period);
+    } else if (ind.type === 'RSI_TRENDLINE') {
+      const line = projectFallingRsi(rsiFor(ind.params.rsiPeriod), ind.params);
+      series[id] = line;
+      series[id + '_line'] = line;
+    } else if (ind.type === 'PCT_ABOVE_LOW') {
+      series[id] = pctAboveWindowLow(bars, ind.params.period);
+    } else if (ind.type === 'PCT_CHANGE') {
+      series[id] = pctCloseChange(bars, ind.params.period);
+    } else if (ind.type === 'HIGHEST' || ind.type === 'LOWEST') {
+      series[id] = priorBarExtreme(bars, ind.params.period, ind.type === 'HIGHEST' ? 'high' : 'low');
     } else if (ind.type === 'ATR') {
       series[id] = calcATR(bars, ind.params.period || 14);
     } else if (ind.type === 'SUPERTREND') {
@@ -320,4 +337,34 @@ export function calculateAllIndicators(
   }
 
   return series;
+}
+
+/** Minimum complete input window for entry rules using the research indicators.
+ * A geometrically valid falling line is not guaranteed after this point. */
+export function minimumResearchEntryBars(strategy: Pick<StrategyAST,'indicators'|'rules'>): number {
+  const outputWarmup = new Map<string,number>();
+  for (const raw of strategy.indicators) {
+    if (!['RSI_SMA', 'RSI_TRENDLINE', 'PCT_ABOVE_LOW', 'PCT_CHANGE', 'HIGHEST', 'LOWEST'].includes(raw.type)) continue;
+    const indicator = IndicatorV2Schema.parse(raw);
+    let required;
+    switch (indicator.type) {
+      case 'RSI_SMA': required = indicator.params.rsiPeriod + indicator.params.period; break;
+      case 'RSI_TRENDLINE': required = indicator.params.rsiPeriod + Math.max(indicator.params.minSpan, 7) + 1; break;
+      case 'PCT_ABOVE_LOW': required = indicator.params.period; break;
+      case 'PCT_CHANGE':
+      case 'HIGHEST':
+      case 'LOWEST': required = indicator.params.period + 1; break;
+      default: continue;
+    }
+    for (const alias of Object.keys(legacyOutputNames(indicator))) outputWarmup.set(alias, required);
+  }
+  let minimum = 0;
+  for (const rule of strategy.rules.entry) {
+    const required = Math.max(
+      rule.leftValue === undefined ? outputWarmup.get(rule.leftIndicator) ?? 0 : 0,
+      rule.rightIndicator ? outputWarmup.get(rule.rightIndicator) ?? 0 : 0,
+    );
+    if (required) minimum = Math.max(minimum, required + (rule.lookback?.bars ?? 0) + (rule.operator.startsWith('crosses') ? 1 : 0));
+  }
+  return minimum;
 }

@@ -73,7 +73,7 @@ it('marks no run complete when the callback resolves without a validated result'
 
 it('discards a pending run and its review when the workspace changes, without announcing completion',async()=>{vi.mocked(requestScan).mockResolvedValue(matched());let candidate:StrategyAST|undefined;let finish!:(value:BacktestResponse)=>void;const run=vi.fn((input:StrategyAST)=>{candidate=input;return new Promise<BacktestResponse>(resolve=>{finish=resolve;});});const first=validStrategy();const view=render(<AiCopilotDock strategy={first} symbols={[reliantSymbol]} onResearchBacktest={run}/>);send();await screen.findByText('1 matches in successfully evaluated stocks.');sendText('backtest this on RELIANCE');await screen.findByRole('article',{name:'Backtest review'});fireEvent.click(screen.getByRole('button',{name:'Use these assumptions and run'}));await screen.findByText(/Backtest running on the reviewed assumptions/);view.rerender(<AiCopilotDock strategy={{...first,name:'Changed workspace'}} symbols={[reliantSymbol]} onResearchBacktest={run}/>);expect(await screen.findByText(/workspace changed, so the previous backtest review was set aside/i)).toBeTruthy();expect(screen.queryByRole('article',{name:'Backtest review'})).toBeNull();finish(resultFor(candidate!));await new Promise(resolve=>setTimeout(resolve,30));expect(screen.queryByText(/Backtest completed/)).toBeNull();expect(screen.queryByText(/Backtest running on the reviewed assumptions/)).toBeNull();});
 
-it('cancels a pending run without accepting its later callback',async()=>{vi.mocked(requestScan).mockResolvedValue(matched());const cancel=vi.fn();let candidate:StrategyAST|undefined;let finish!:(value:BacktestResponse)=>void;const run=vi.fn((input:StrategyAST)=>{candidate=input;return new Promise<BacktestResponse>(resolve=>{finish=resolve;});});render(<AiCopilotDock strategy={validStrategy()} symbols={[reliantSymbol]} onResearchBacktest={run} onCancelResearch={cancel}/>);send();await screen.findByText('1 matches in successfully evaluated stocks.');sendText('backtest this on RELIANCE');const review=await screen.findByRole('article',{name:'Backtest review'});fireEvent.click(screen.getByRole('button',{name:'Use these assumptions and run'}));await screen.findByText(/Backtest running on the reviewed assumptions/);fireEvent.click(within(review).getByRole('button',{name:'Cancel research'}));expect(cancel).toHaveBeenCalledTimes(1);expect(await screen.findByText('Research cancelled. No result was applied or saved.')).toBeTruthy();finish(resultFor(candidate!));await new Promise(resolve=>setTimeout(resolve,30));expect(screen.queryByText(/Backtest completed/)).toBeNull();});
+it('cancels a pending run without accepting its later callback',async()=>{vi.mocked(requestScan).mockResolvedValue(matched());const cancel=vi.fn();let candidate:StrategyAST|undefined;let finish!:(value:BacktestResponse)=>void;const run=vi.fn((input:StrategyAST)=>{candidate=input;return new Promise<BacktestResponse>(resolve=>{finish=resolve;});});render(<AiCopilotDock strategy={validStrategy()} symbols={[reliantSymbol]} onResearchBacktest={run} onCancelResearch={cancel}/>);send();await screen.findByText('1 matches in successfully evaluated stocks.');sendText('backtest this on RELIANCE');const review=await screen.findByRole('article',{name:'Backtest review'});fireEvent.click(screen.getByRole('button',{name:'Use these assumptions and run'}));await screen.findByText(/Backtest running on the reviewed assumptions/);fireEvent.click(within(review).getByRole('button',{name:'Cancel research'}));expect(cancel).toHaveBeenCalledTimes(1);expect(await screen.findByText('Research cancelled. No completed result was added to this chat.')).toBeTruthy();finish(resultFor(candidate!));await new Promise(resolve=>setTimeout(resolve,30));expect(screen.queryByText(/Backtest completed/)).toBeNull();});
 
 it('clears a pending run when a new chat starts, without announcing the obsolete result',async()=>{vi.mocked(requestScan).mockResolvedValue(matched());const cancel=vi.fn();let candidate:StrategyAST|undefined;let finish!:(value:BacktestResponse)=>void;const run=vi.fn((input:StrategyAST)=>{candidate=input;return new Promise<BacktestResponse>(resolve=>{finish=resolve;});});render(<AiCopilotDock strategy={validStrategy()} symbols={[reliantSymbol]} onResearchBacktest={run} onCancelResearch={cancel}/>);send();await screen.findByText('1 matches in successfully evaluated stocks.');sendText('backtest this on RELIANCE');await screen.findByRole('article',{name:'Backtest review'});fireEvent.click(screen.getByRole('button',{name:'Use these assumptions and run'}));await screen.findByText(/Backtest running on the reviewed assumptions/);fireEvent.click(screen.getByRole('button',{name:'New chat'}));expect(cancel).toHaveBeenCalledTimes(1);expect(screen.queryByRole('article',{name:'Backtest review'})).toBeNull();finish(resultFor(candidate!));await new Promise(resolve=>setTimeout(resolve,30));expect(screen.queryByText(/Backtest completed/)).toBeNull();expect(screen.queryByText(/Backtest running on the reviewed assumptions/)).toBeNull();});
 
@@ -198,6 +198,36 @@ describe('browser-scoped research memory', () => {
     expect(payload.history).toEqual([]);
   });
 
+  it.each(['lock','uncheck'])('clears both sharing options and excludes local edits after %s', async action => {
+    vi.stubGlobal('fetch', async () => Response.json({privateChatAvailable:true}));
+    mount();
+    fireEvent.click(screen.getByText('Request options'));
+    const permission = await screen.findByRole('checkbox', {name:/Allow OpenRouter/});
+    const share = screen.getByLabelText(/Share up to four/) as HTMLInputElement;
+    const context = screen.getByLabelText(/Include active screen/) as HTMLInputElement;
+    expect(share.disabled).toBe(true);
+    fireEvent.click(permission);
+    fireEvent.click(share);
+    fireEvent.click(context);
+    vi.mocked(requestResearchChat).mockImplementationOnce(async input => ({
+      schemaVersion:1,kind:'conversation',message:'First answer',method:'external_ai',
+      originatingRevision:input.originatingRevision ?? null,provider:{name:'openrouter',model:'fixture',aiGenerated:true},warnings:[],
+    }));
+    sendText('Explain a drawdown');
+    await screen.findByText('First answer');
+    fireEvent.click(action === 'lock' ? screen.getByRole('button',{name:'Lock private AI'}) : permission);
+    expect(share.checked || context.checked).toBe(false);
+    expect(share.disabled && context.disabled).toBe(true);
+    sendText('set stop loss to 3%');
+    await screen.findByRole('article',{name:'Draft proposal'});
+    fireEvent.click(permission);
+    expect(share.checked || context.checked).toBe(false);
+    fireEvent.click(share);
+    sendText('Explain volatility');
+    await waitFor(()=>expect(requestResearchChat).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(requestResearchChat).mock.calls.map(([input])=>input.history)).toEqual([[],[],[]]);
+  });
+
   it('shares only opted-in recent turns, never restored messages or local approvals', async () => {
     await remember();
     mount();
@@ -222,6 +252,28 @@ describe('browser-scoped research memory', () => {
 describe('builder and result context in chat', () => {
   const selected = () => validStrategy({universe:{symbolId:7, timeframe:'1D'}});
   const tcs = {...reliantSymbol, id:11, ticker:'TCS', name:'Tata Consultancy Services'};
+  it('keeps a reviewed cutoff across stock changes and local clarification, and rejects invalid replacement dates', async () => {
+    const run = vi.fn();
+    render(<AiCopilotDock strategy={selected()} dataMode="demo" symbols={[reliantSymbol,tcs]} onResearchBacktest={run} />);
+    sendText('Backtest my strategy on TCS through 2026-07-15');
+    sendText('What are we testing?');
+    await screen.findByText(/Workspace review · TCS · cutoff 2026-07-15/);
+    sendText('same for RELIANCE');
+    sendText('What are we testing?');
+    await screen.findByText(/Workspace review · RELIANCE · cutoff 2026-07-15/);
+    sendText('Not RELIANCE, use TCS');
+    expect(screen.queryByRole('article',{name:'Backtest review'})).toBeNull();
+    await screen.findByText(/Which stock should I use instead/);
+    sendText('TCS');
+    expect(screen.getByRole('article',{name:'Backtest review'}).textContent).toContain('2026-07-15');
+    sendText('Backtest my strategy on TCS as of 2026-02-31');
+    sendText('run it');
+    expect(screen.queryByRole('article',{name:'Backtest review'})).toBeNull();
+    await screen.findByText(/Use one valid cutoff/);
+    expect(requestResearchChat).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it('requires approval for the exact builder snapshot, even after a stock change', async () => {
     const builder = selected();
     const run = vi.fn(async (strategy: StrategyAST) => resultFor(strategy, {symbol:tcs}));
@@ -277,5 +329,45 @@ describe('builder and result context in chat', () => {
     expect(screen.queryByRole('article', {name:'Backtest review'})).toBeNull();
     expect(requestResearchChat).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('visitor draft ownership across short follow-up requests', () => {
+  it('retains slippage, brokerage and one corrected value, applies only the reviewed current draft', async () => {
+    const apply = vi.fn(() => true);
+    const original = validStrategy();
+    render(<AiCopilotDock strategy={original} onApplyVariation={apply} />);
+    sendText('Set slippage to 4 bps');
+    await screen.findByRole('article',{name:'Draft proposal'});
+    sendText('Set brokerage to ₹10 per fill');
+    const card = screen.getByRole('article',{name:'Draft proposal'});
+    const candidate = () => JSON.parse(card.querySelector('pre')!.textContent!);
+    expect(candidate().costs).toMatchObject({slippageBps:4,brokerageFlat:10});
+    sendText('Actually, set slippage to 7 bps');
+    sendText('Set stop loss to 2.75%');
+    expect(candidate().costs).toMatchObject({slippageBps:7,brokerageFlat:10});
+    expect(candidate().risk.stopLoss).toMatchObject({type:'percent',value:2.75});
+    sendText('Do not change slippage to 55 bps');
+    expect(candidate().costs.slippageBps).toBe(7);
+    expect(apply).not.toHaveBeenCalled();
+    sendText('Apply this draft');
+    await waitFor(()=>expect(apply).toHaveBeenCalledTimes(1));
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({costs:expect.objectContaining({slippageBps:7,brokerageFlat:10})}));
+    expect(requestResearchChat).not.toHaveBeenCalled();
+  });
+
+  it('does not carry pending changes into a different Builder revision', async () => {
+    const apply=vi.fn(()=>true);
+    const original=validStrategy();
+    const view=render(<AiCopilotDock strategy={original} onApplyVariation={apply} />);
+    sendText('Set slippage to 4 bps');
+    await screen.findByRole('article',{name:'Draft proposal'});
+    view.rerender(<AiCopilotDock strategy={{...original,name:'Separate manual draft',costs:{...original.costs,slippageBps:6}}} onApplyVariation={apply} />);
+    sendText('Apply this draft');
+    expect(apply).not.toHaveBeenCalled();
+    sendText('Set brokerage to ₹10 per fill');
+    const card=await screen.findByRole('article',{name:'Draft proposal'});
+    expect(JSON.parse(card.querySelector('pre')!.textContent!).costs).toMatchObject({slippageBps:6,brokerageFlat:10});
+    expect(requestResearchChat).not.toHaveBeenCalled();
   });
 });

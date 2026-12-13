@@ -1,15 +1,23 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useState } from 'react';
 import { useDerivativeRequest } from './useDerivativeRequest';
 import { parseVolumeProfile } from './derivativeContracts';
+import type { VisitorModelSymbol } from '../../client/visitorScanner';
 import { NSE_SYMBOLS } from '../../shared/data/symbols';
 import { Activity, BarChart2, TrendingUp, RefreshCw, Compass } from 'lucide-react';
 
 interface VolumeProfileScannerProps {
-  onSelectStockAndBacktest: (symbolId: number) => void;
+  onSelectStockAndBacktest?: (symbolId: number) => void;
+  visitorSymbol?: VisitorModelSymbol;
 }
 
-export const VolumeProfileScanner: React.FC<VolumeProfileScannerProps> = ({ onSelectStockAndBacktest }) => {
-  const [selectedSymbolId, setSelectedSymbolId] = useState<number>(4); // Default TCS
+export const VolumeProfileScanner: React.FC<VolumeProfileScannerProps> = ({ onSelectStockAndBacktest, visitorSymbol }) => {
+  const [selectedSymbolId, setSelectedSymbolId] = useState<number>(() => {
+    if (visitorSymbol) return visitorSymbol.symbolId;
+    const symbol = NSE_SYMBOLS.find(row => row.ticker === 'TCS' && row.exchange === 'NSE');
+    if (!symbol) throw new Error('TCS is unavailable in the symbol catalog');
+    return symbol.id;
+  });
+  useLayoutEffect(() => { if (visitorSymbol) setSelectedSymbolId(visitorSymbol.symbolId); }, [visitorSymbol]);
   const { data, isLoading, error, invalidate, refresh } = useDerivativeRequest(String(selectedSymbolId), '/api/market/volume-profile?symbolId=' + selectedSymbolId, parseVolumeProfile);
 
   return (
@@ -231,13 +239,13 @@ export const VolumeProfileScanner: React.FC<VolumeProfileScannerProps> = ({ onSe
               </div>
             </div>
 
-            <button
-              onClick={() => onSelectStockAndBacktest(selectedSymbolId)}
+            {onSelectStockAndBacktest && <button
+              onClick={() => onSelectStockAndBacktest?.(selectedSymbolId)}
               className="w-full py-2.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-[#0c0c0e] font-bold text-xs shadow-md shadow-purple-500/20 transition-all flex items-center justify-center gap-1.5"
             >
               <span>Backtest Strategy on {data.ticker}</span>
               <TrendingUp className="w-3.5 h-3.5" />
-            </button>
+            </button>}
           </div>
         </div>
       )}

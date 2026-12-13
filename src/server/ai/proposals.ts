@@ -68,6 +68,7 @@ const PROVIDER_CODE_MAP: Record<string, ProposalErrorCode> = {
 
 export function describeConfigState(cfg: AIRuntimeConfig): string {
   switch (cfg.state) {
+    case 'locked': return 'Private AI is locked. Open Request options, select Allow OpenRouter and enter your Stragy passphrase. Never enter an API key.';
     case 'disabled': return 'External AI is disabled (AI_PROVIDER=none).';
     case 'missing_key': return `External AI is disabled: no API key set for provider "${cfg.provider}".`;
     case 'missing_model': return `External AI is disabled: provider "${cfg.provider}" requires AI_MODEL.`;
@@ -135,7 +136,7 @@ export async function createProposal(input: CreateProposalInput, deps: AIService
       if (extra.length) w.push(`Ignored unexpected model fields: ${extra.slice(0, 5).map((k) => sanitizeText(k, 40)).join(', ')}.`);
       const stripped = Object.keys(out.strategy as object).filter((k) => !(k in candidate));
       if (stripped.length) w.push(`Ignored unsupported strategy fields: ${stripped.slice(0, 5).map((k) => sanitizeText(k, 40)).join(', ')}.`);
-      w.push('AI-generated draft. It has not been backtested, saved, or applied; review the changes before applying.');
+      w.push('AI-generated draft. It has not been backtested, added to My Strategies or applied; review the changes before applying.');
       if (current && diffStrategies(current, candidate).length === 0) w.push('The proposal is identical to the current strategy.');
       return {
         ok: true,
@@ -165,7 +166,7 @@ export async function createProposal(input: CreateProposalInput, deps: AIService
       if (!e.recognised) return failure('no_local_match', e.warnings[0] ?? 'No local edit recognised.', rev as number | string | null, [...warnings, ...e.warnings], e.errors);
       return {
         ok: true,
-        proposal: mk({ method: 'local_heuristic', provider, candidate: e.strategy, rationale: 'Applied only the explicit edits found in your text using local keyword rules (not AI).', warnings: [...warnings, ...e.warnings, 'Local keyword edit. Review before applying.'] }),
+        proposal: mk({ method: 'local_heuristic', provider, candidate: e.strategy, rationale: 'Prepared only the explicit edits found in your text using local keyword rules (not AI).', warnings: [...warnings, ...e.warnings, 'Local keyword edit. Review before applying.'] }),
       };
     }
     const c = localCreateFromPrompt(prompt, input.symbolId ?? current?.universe.symbolId ?? 1);

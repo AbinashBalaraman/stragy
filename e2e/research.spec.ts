@@ -430,3 +430,88 @@ test('a rejected ticker is not a selection while clarifying the stock', async ({
   await expect(review).toContainText('Backtest INFY');
   expect(writes).toEqual([]);
 });
+
+test('visitor edits stay local through lookups, scanner navigation and a named revision download', async ({page}) => {
+  const writes:string[]=[];
+  page.on('request',r=>{if(r.method()==='POST')writes.push(new URL(r.url()).pathname);});
+  await page.goto('/');
+  await expect(page.getByLabel('Strategy name')).toBeVisible();
+  await navigate(page,'Conversation');
+  for (const edit of [
+    'Set slippage to 4 bps','Set fixed quantity to 10 shares','Set drawdown cutoff to 11.5%',
+    'Set take profit to 2R','Set trailing stop to 1.8 times ATR(10)','Set trailing activation to 3%',
+    'Add EMA(20) as demoEma','Add entry rule: close crosses above demoEma','Set indicator demoEma period to 30',
+  ]) await ask(page,edit);
+  const proposal=page.getByRole('article',{name:'Draft proposal'}).locator('pre');
+  const openDetails=async()=>{
+    if (!await proposal.isVisible()) await page.getByText('Warnings, assumptions and complete strategy',{exact:true}).click();
+    await expect(proposal).toBeVisible();
+  };
+  await openDetails();
+  const draft=JSON.parse(await proposal.innerText());
+  expect(draft.risk).toMatchObject({
+    positionSizing:{type:'fixedQty',quantity:10},maxDrawdownCutoff:11.5,
+    takeProfit:{type:'rr',value:2},trailingStop:{type:'atr',value:1.8,atrPeriod:10,activation:3},
+  });
+  expect(draft.indicators.at(-1)).toMatchObject({id:'demoEma',params:{period:30}});
+  expect(draft.rules.entry.at(-1)).toMatchObject({leftIndicator:'close',operator:'crossesAbove',rightIndicator:'demoEma'});
+  expect(draft.costs.slippageBps).toBe(4);
+  await ask(page,'Do not set slippage to 95 bps');
+  await ask(page,'List template categories');
+  await ask(page,'Show me the strategy templates');
+  await expect(page.getByText(/built-in templates:/)).toContainText('rsi_mean_reversion');
+  await ask(page,'Show 52-week lows in scanner');
+  await expect(page.getByText('Within 6% of the lowest price in up to 250 daily bars')).toBeVisible();
+  await navigate(page,'Conversation');
+  await ask(page,'Open volume profile in scanner');
+  await expect(page.getByLabel('Model symbol').locator('option:checked')).toHaveText(/^TCS -/);
+  await navigate(page,'Conversation');
+  await openDetails();
+  expect(JSON.parse(await proposal.innerText())).toEqual(draft);
+  await ask(page,'Apply this draft');
+  await expect(page.getByText(/Draft applied to the workspace/)).toBeVisible();
+  await ask(page,'Save my strategy as Sandstone');
+  await expect(page.getByText(/Saved the current Builder strategy/)).toBeVisible();
+  await ask(page,'Rename saved strategy "Sandstone" to "Seawater"');
+  await expect(page.getByText(/Renamed the saved copy/)).toBeVisible();
+  const download=page.waitForEvent('download');
+  await ask(page,'Download saved strategy "Seawater" revision 1 as JSON');
+  expect(JSON.parse(await readFile(await (await download).path(),'utf8'))).toEqual({...draft,id:expect.stringMatching(/^[0-9a-f-]{36}$/i),name:'Sandstone'});
+  expect(writes).toEqual(['/api/v2/market-snapshots']);
+});
+
+test('Analytics filters and saved copies use completed evidence, not a later Builder edit', async ({page})=>{
+  const writes:string[]=[];
+  page.on('request',r=>{if(r.method()==='POST')writes.push(new URL(r.url()).pathname);});
+  await page.goto('/');
+  await expect(page.getByLabel('Strategy name')).toBeVisible();
+  await navigate(page,'Conversation');
+  await ask(page,'Show losing trades on page 2');
+  await expect(page.getByText(/No full Analytics evidence/)).toBeVisible();
+  await ask(page,'Set slippage to 4 bps');
+  await ask(page,'Apply this draft');
+  await expect(page.getByText(/Draft applied to the workspace/)).toBeVisible();
+  await ask(page,'Backtest my strategy on TCS');
+  await page.getByRole('article',{name:'Backtest review'}).getByRole('button',{name:'Use these assumptions and run'}).click();
+  await ask(page,'Set slippage to 12 bps');
+  await ask(page,'Apply this draft');
+  await expect(page.getByText(/Draft applied to the workspace/)).toBeVisible();
+  await ask(page,'Do not save my last tested strategy as Cedar');
+  await expect(page.getByText(/No action taken/)).toBeVisible();
+  await ask(page,'Save my last tested strategy as Cedar');
+  await expect(page.getByText(/Saved the tested strategy for TCS/)).toBeVisible();
+  const pending=page.waitForEvent('download');
+  await ask(page,'Download saved strategy "Cedar" revision 1 as JSON');
+  expect(JSON.parse(await readFile(await (await pending).path(),'utf8'))).toMatchObject({
+    name:'Cedar',costs:{slippageBps:4},universe:{symbolId:11},
+  });
+  await ask(page,'Show winning trades');
+  await expect(page.getByRole('button',{name:/^Wins \(/,pressed:true})).toBeVisible();
+  await navigate(page,'Conversation');
+  await ask(page,'Show fee explanations');
+  await expect(page.getByRole('button',{name:'Hide fee explanations'})).toBeVisible();
+  await navigate(page,'Conversation');
+  await ask(page,'Open the risk tab in Builder');
+  await expect(page.getByLabel('Slippage basis points')).toHaveValue('12');
+  expect(writes).toEqual(['/api/v2/backtests']);
+});

@@ -48,6 +48,8 @@ describe('proposal dock review and explicit actions', () => {
     generate();
     await screen.findByRole('article', { name: 'Draft proposal' });
     expect(screen.getByText('Local keyword rules · not AI', { selector: 'p' })).toBeTruthy();
+    expect(screen.getByText(/Journal autosave is off here.*Apply draft updates Builder/)).toBeTruthy();
+    expect(screen.queryByText(/Nothing is saved automatically/)).toBeNull();
     expect(apply).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: /Run current workspace/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Open scanner/ })).toBeNull();

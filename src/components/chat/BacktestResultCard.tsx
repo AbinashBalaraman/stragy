@@ -5,6 +5,7 @@ import { summarizeRunData } from './runSummary';
 
 interface Props {
   result: BacktestResponse;
+  journalEnabled?: boolean;
   onOpenDetails?: () => void;
   onSaveStrategy?: (strategy: StrategyAST) => Promise<{ name: string } | void>;
 }
@@ -24,7 +25,7 @@ const metricCurrency = (value: number | null | undefined) =>
 
 
 /** Headline backtest output derived only from the validated BacktestResponse. */
-export const BacktestResultCard: React.FC<Props> = ({ result, onOpenDetails, onSaveStrategy }) => {
+export const BacktestResultCard: React.FC<Props> = ({ result, journalEnabled, onOpenDetails, onSaveStrategy }) => {
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [saveError, setSaveError] = useState('');
   const save = async () => {
@@ -95,6 +96,10 @@ export const BacktestResultCard: React.FC<Props> = ({ result, onOpenDetails, onS
         </span>
       </div>
 
+      {onSaveStrategy && <p className="text-xs text-neutral-300">
+        {demo && journalEnabled ? 'After display, the journal automatically saves a summary in this browser if space allows.' : 'This run is not added to the journal.'}
+        {' '}Save tested strategy makes a separate copy in My Strategies.
+      </p>}
       {saveState === 'saved' && <p role="status" className="text-xs text-neutral-300">Saved in this browser under Saved strategies. Open details to download the run and its dates.</p>}
       {saveError && <p role="alert" className="text-xs text-red-300">{saveError}</p>}
       {data.warnings.length > 0 && (

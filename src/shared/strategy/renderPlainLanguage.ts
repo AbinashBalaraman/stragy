@@ -11,6 +11,8 @@ export function getIndicatorLabel(indId: string, indicators: IndicatorConfig[]):
   if (indId === 'upperWick') return 'Upper Shadow / Wick';
   if (indId === 'lowerWick') return 'Lower Shadow / Wick';
 
+  const resistance = indicators.find(i => i.type === 'RSI_TRENDLINE' && (indId === i.id || indId === i.id + '_line'));
+  if (resistance) return `Falling RSI (${resistance.params.rsiPeriod ?? 14}) resistance line`;
   // Sub-indicators (e.g. bb1_upper, macd1_line)
   if (indId.endsWith('_upper')) {
     const parentId = indId.replace('_upper', '');
@@ -54,6 +56,16 @@ export function getIndicatorLabel(indId: string, indicators: IndicatorConfig[]):
       return `EMA (${ind.params.period || 20})`;
     case 'RSI':
       return `RSI (${ind.params.period || 14})`;
+    case 'RSI_SMA':
+      return `${ind.params.period ?? 14}-bar average of RSI (${ind.params.rsiPeriod ?? 14})`;
+    case 'PCT_ABOVE_LOW':
+      return `Percentage above the ${ind.params.period ?? 250}-bar low`;
+    case 'PCT_CHANGE':
+      return `${ind.params.period ?? 126}-bar closing-price change (%)`;
+    case 'HIGHEST':
+      return `Highest high of the preceding ${ind.params.period ?? 20} completed bars`;
+    case 'LOWEST':
+      return `Lowest low of the preceding ${ind.params.period ?? 20} completed bars`;
     case 'SUPERTREND':
       return `Supertrend (${ind.params.period || 10}, ${ind.params.multiplier || 3}x)`;
     case 'ATR':

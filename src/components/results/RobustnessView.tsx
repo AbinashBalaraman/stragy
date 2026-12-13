@@ -2,10 +2,10 @@ import React, { useState } from 'react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 import { ShieldCheck } from 'lucide-react';
 import { formatCurrency, formatNumber } from '../../client/format';
+import type { VisitorDiagnosticPanel } from '../../client/visitorAnalytics';
 import type { RobustnessSuite, BacktestResponse, TrainTestSplitResult, MonteCarloResult, SensitivityHeatmapResult } from '../../shared/strategy/types';
 
-interface Props { robustness?: RobustnessSuite; result?: BacktestResponse; onRunNewSimulation?: () => void }
-type Panel = 'monteCarlo' | 'trainTestSplit' | 'sensitivityHeatmap';
+interface Props { robustness?: RobustnessSuite; result?: BacktestResponse; onRunNewSimulation?: () => void; initialPanel?: VisitorDiagnosticPanel }
 const card = 'rounded-xl border border-white/10 bg-[#151517] p-3';
 
 function Note({ children }: { children: React.ReactNode }) {
@@ -92,8 +92,8 @@ function Sensitivity({ grid }: { grid: SensitivityHeatmapResult }) {
   </div>;
 }
 
-export const RobustnessView: React.FC<Props> = ({ robustness, result }) => {
-  const [panel, setPanel] = useState<Panel>('monteCarlo');
+export const RobustnessView: React.FC<Props> = ({ robustness, result, initialPanel = 'monteCarlo' }) => {
+  const [panel, setPanel] = useState<VisitorDiagnosticPanel>(initialPanel);
   const suite = robustness ?? result?.robustness;
   if (!suite) return <Note>No robustness data available.</Note>;
   const selected = suite[panel];
