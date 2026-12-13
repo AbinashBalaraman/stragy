@@ -101,7 +101,7 @@ export async function createProposal(input: CreateProposalInput, deps: AIService
   const bounded = boundHistory(input.history);
   if (bounded.truncated) warnings.push('Conversation history was truncated or filtered to the allowed size.');
 
-  const cfg = deps.config ?? resolveAIConfig(deps.env ?? process.env);
+  const cfg = deps.config ?? resolveAIConfig(deps.env);
   const mk = (p: Omit<StrategyProposalV2, 'schemaVersion' | 'id' | 'status' | 'createdAt' | 'originatingRevision' | 'applied' | 'executes' | 'changes'>): StrategyProposalV2 => ({
     schemaVersion: 2, id: `prop_${newId()}`, status: 'draft', createdAt: now().toISOString(), originatingRevision: rev,
     changes: current ? diffStrategies(current, p.candidate) : [], applied: false, executes: false, ...p,

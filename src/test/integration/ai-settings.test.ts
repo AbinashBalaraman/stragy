@@ -91,3 +91,43 @@ describe('AI settings', () => {
     expect(key.body.error.code).toBe('KEY_TOO_LONG');
   });
 });
+
+describe('a saved setting reaches the provider call', () => {
+  it('sends the model chosen on the settings screen, not the one in the environment', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', openrouterKey);
+    vi.stubEnv('STRAGY_AI_ACCESS_TOKEN', pass);
+    vi.stubEnv('AI_MODEL', OPENROUTER_FREE_MODEL);
+    const row = (id: string) => ({
+      id, expiration_date: null, pricing: { prompt: '0', completion: '0' },
+      endpoints: ['/api/v1/chat/completions'],
+      supported_parameters: ['max_tokens', 'temperature', 'response_format', 'tools', 'tool_choice'],
+    });
+    const bodies: string[] = [];
+    const sent = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === 'https://openrouter.ai/api/v1/models') return Response.json({ data: [row(OPENROUTER_FREE_MODEL), row('nvidia/nemotron-3.5-super-vl:free')] });
+      if (url === 'https://openrouter.ai/api/v1/chat/completions') {
+        bodies.push(String(init?.body));
+        return Response.json({ choices: [{ message: { content: 'Offline answer.' } }] });
+      }
+      throw new Error('unexpected url ' + url);
+    });
+    vi.stubGlobal('fetch', sent);
+
+    const app = await createApp({
+      config: parseConfig({
+        NODE_ENV: 'test', DATA_MODE: 'real', MARKET_PROVIDER: 'yahoo', EXPOSURE_MODE: 'public-research',
+        AI_PROVIDER: 'openrouter', AI_COST_POLICY: 'free-only',
+      }),
+    });
+    const saved = await request(app).put(route).set('X-Stragy-AI-Access', pass)
+      .send({ provider: 'openrouter', model: 'nvidia/nemotron-3.5-super-vl:free' });
+    expect(saved.status).toBe(200);
+
+    const answer = await request(app).post('/api/v2/research-chat')
+      .set({ 'X-Stragy-AI-Access': pass, 'X-Stragy-AI-Consent': 'yes', 'X-Stragy-AI-Provider': 'openrouter' })
+      .send({ message: 'In one sentence, what is drawdown?' });
+    expect(answer.body.method).toBe('external_ai');
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(JSON.parse(bodies[0]).model).toBe('nvidia/nemotron-3.5-super-vl:free');
+  });
+});

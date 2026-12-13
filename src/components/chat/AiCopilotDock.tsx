@@ -129,6 +129,9 @@ export const AiCopilotDock: React.FC<Props> = ({
   const [expanded, setExpanded] = useState(false);
   const [privateAI, setPrivateAI] = useState(false);
   const [privateAvailable, setPrivateAvailable] = useState(false);
+  const [modelPins, setModelPins] = useState<{id:string;label:string}[]>([]);
+  const [modelChoice, setModelChoice] = useState('');
+  const [modelNote, setModelNote] = useState('');
   const [scannerReview,setScannerReview]=useState<{command:VisitorScannerSelection;description:string;mode:string;draft:string}>();
   const seenScanner=useRef<VisitorScannerRow|undefined>(undefined);
   const journalView=useRef<JournalView>(null),chartCorrection=useRef(false);
@@ -164,6 +167,14 @@ export const AiCopilotDock: React.FC<Props> = ({
       const response = await fetch('/api/ai/status', { mode: 'same-origin', redirect: 'error', cache: 'no-store' });
       const status = response.ok ? await response.json() : {};
       setPrivateAvailable(status.privateChatAvailable === true);
+      if (status.privateChatAvailable === true) {
+        const listed = await fetch('/api/v2/ai/settings', { mode: 'same-origin', redirect: 'error', cache: 'no-store' });
+        const settings = listed.ok ? await listed.json() : null;
+        if (settings && Array.isArray(settings.freePins)) {
+          setModelPins(settings.freePins.map((pin: {id:string;label:string}) => ({ id: pin.id, label: pin.label })));
+          setModelChoice(settings.model ?? '');
+        }
+      }
       setLocalTools(status.localToolsAvailable === true);
       setHistoryLab(status.chartHistoryAvailable===true);
       setCalendarLab(status.chartCalendarAvailable===true);
@@ -203,6 +214,24 @@ export const AiCopilotDock: React.FC<Props> = ({
       marketRequest.current?.abort();
     }
     setPrivateAI(allowed);
+  };
+  const saveModel = async (id: string) => {
+    if (!id) return;
+    const pass = passphrase.current?.value?.trim() ?? '';
+    if (!pass) { setModelNote('Paste the passphrase below to change the model.'); return; }
+    try {
+      const response = await fetch('/api/v2/ai/settings', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Stragy-AI-Access': pass },
+        body: JSON.stringify({ provider: 'openrouter', model: id }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        setModelNote(body?.error?.message ?? 'The server refused the model change.');
+        return;
+      }
+      setModelChoice(id);
+      setModelNote('Saved. Applies to the whole workspace, not only this chat.');
+    } catch { setModelNote('Could not reach the server.'); }
   };
   const privateLocked = privateAvailable && !privateAI;
   const [archiveFailed, setArchiveFailed] = useState(false);
@@ -1831,35 +1860,45 @@ export const AiCopilotDock: React.FC<Props> = ({
                         </label>
                         <p className="text-neutral-400">This chat only. No orders. Use /market with a tool name for local research, or plain English with private AI.</p>
                       </div>}
-                      {privateAvailable && <div className="mb-3 text-xs text-neutral-200">
+                      {privateAvailable && <div className="mb-3 space-y-2 text-xs text-neutral-200">
+                        <label className="block">Model
+                          <select aria-label="Model" className="mt-1 w-full rounded bg-black/30 p-2" value={modelChoice}
+                            onChange={event => void saveModel(event.target.value)}>
+                            {modelPins.length === 0 && <option value={modelChoice}>{modelChoice || 'Loading approved models…'}</option>}
+                            {modelPins.map(pin => <option key={pin.id} value={pin.id}>{pin.label}</option>)}
+                          </select>
+                        </label>
+                        {modelNote && <p role="status" className={modelNote.startsWith('Saved') ? 'text-emerald-300' : 'text-amber-300'}>{modelNote}</p>}
                         <label className="flex gap-2">
                           <input type="checkbox" checked={privateAI} onChange={event => togglePrivateAI(event.target.checked)} />
                           Allow OpenRouter to receive my requests and current strategy in this chat.
                         </label>
-                        {privateAI && <label className="mt-2 block">Stragy passphrase (not an API key)
+                        {privateAI && <label className="block">Stragy passphrase (not an API key)
                           <input ref={passphrase} type="password" autoComplete="off" maxLength={128} spellCheck={false}
                             className="mt-1 w-full rounded bg-black/30 p-2" />
                         </label>}
                       </div>}
-                      <p className="mb-2 text-xs text-neutral-300">If external AI is configured, it can receive your request and current strategy. Extra context is optional. When private AI is allowed, a supported price-history or movers question can send its resolved fields for tool selection. Prior request fields stay local unless you also enable recent exchanges.</p>
                       <label className="flex gap-2 text-xs text-neutral-300">
                         <input type="checkbox" checked={allowLocal} onChange={event => setAllowLocal(event.target.checked)} />
                         Allow local keyword fallback (not AI)
                       </label>
-                      <label className="mt-2 flex gap-2 text-xs text-neutral-300">
-                        <input type="checkbox" disabled={savedScreenOnly || privateLocked} checked={shareContext && !savedScreenOnly && !privateLocked} onChange={event => setShareContext(event.target.checked)} />
-                        Include active screen rules, ticker and cutoff with follow-ups to the configured provider.
-                      </label>
-                      <label className="mt-2 flex gap-2 text-xs text-neutral-300">
-                        <input type="checkbox" disabled={privateLocked} checked={shareTurns && !privateLocked} onChange={event => {
-                          marketRead.current = undefined;
-                          marketScan.current = null;
-                          turns.current = [];
-                          setShareTurns(event.target.checked);
-                        }} />
-                        Share up to four subsequent exchanges in this chat with the configured provider. No restored history or local approvals.
-                      </label>
-                      <p className="mt-2 text-[11px] text-neutral-400">Local tools can explain your rules, switch stocks and draft explicit risk changes without an AI call.</p>
+                      <details className="mt-2 text-xs text-neutral-300">
+                        <summary className="cursor-pointer text-neutral-400">What gets shared</summary>
+                        <label className="mt-2 flex gap-2">
+                          <input type="checkbox" disabled={savedScreenOnly || privateLocked} checked={shareContext && !savedScreenOnly && !privateLocked} onChange={event => setShareContext(event.target.checked)} />
+                          Include active screen rules, ticker and cutoff with follow-ups.
+                        </label>
+                        <label className="mt-2 flex gap-2">
+                          <input type="checkbox" disabled={privateLocked} checked={shareTurns && !privateLocked} onChange={event => {
+                            marketRead.current = undefined;
+                            marketScan.current = null;
+                            turns.current = [];
+                            setShareTurns(event.target.checked);
+                          }} />
+                          Share up to four subsequent exchanges in this chat.
+                        </label>
+                        <p className="mt-2 text-[11px] text-neutral-500">Local tools can explain your rules, switch stocks and draft explicit risk changes without an AI call.</p>
+                      </details>
                     </div>
                   </details>
                   <div className="chat-send">

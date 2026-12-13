@@ -104,7 +104,7 @@ function failureMessage(f: CreateProposalFailure): string {
 
 /** Create-from-text. Legacy-compatible response. */
 export async function parseStrategyPrompt(prompt: string, symbolId: number = 1, deps: CopilotDeps = {}): Promise<ParseStrategyResponse> {
-  const cfg = deps.config ?? resolveAIConfig(deps.env ?? process.env);
+  const cfg = deps.config ?? resolveAIConfig(deps.env);
   const r = await createProposal({ prompt, mode: 'create', symbolId, allowLocalFallback: !cfg.ready }, { ...deps, config: cfg });
   if (!r.ok) {
     return { assistantMessage: failureMessage(r), variations: [], providerUsed: cfg.ready ? externalName(cfg) : LOCAL_LABEL, aiConnected: false, warnings: r.warnings };
@@ -194,7 +194,7 @@ export async function handleAIChat(
   params: { message: string; screenContext?: ScreenContext; history?: { role: 'user' | 'assistant'; text: string }[]; currentStrategy?: StrategyAST; originatingRevision?: number | string | null },
   deps: CopilotDeps = {}
 ): Promise<ChatCompletionResponse> {
-  const cfg = deps.config ?? resolveAIConfig(deps.env ?? process.env);
+  const cfg = deps.config ?? resolveAIConfig(deps.env);
   const d: CopilotDeps = { ...deps, config: cfg };
   const message = sanitizeText(params?.message, INPUT_LIMITS.maxPromptChars).trim();
   const revision = params?.originatingRevision ?? null;

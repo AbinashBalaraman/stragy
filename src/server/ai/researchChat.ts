@@ -13,7 +13,7 @@ export async function researchChat(raw: unknown, deps: AIServiceDeps = {}): Prom
   const unavailable=(message:string, rev:number|string|null=null):ResearchChatResponse=>({schemaVersion:1,kind:'conversation',originatingRevision:rev,message,method:'unavailable',provider:{name:'none',model:null,aiGenerated:false},warnings:[]});
   if(!parsed.success)return unavailable('Invalid research request: '+parsed.error.issues.map(i=>i.path.join('.')+': '+i.message).join('; '));
   const input=parsed.data, rev=input.originatingRevision??null, message=sanitizeText(input.message,4000).replace(/over[ -]+bought/gi,'overbought').replace(/over[ -]+sold/gi,'oversold');
-  const cfg=deps.config??resolveAIConfig(deps.env??process.env), d={...deps,config:cfg};
+  const cfg=deps.config??resolveAIConfig(deps.env), d={...deps,config:cfg};
   const base={schemaVersion:1 as const,originatingRevision:rev,warnings:[] as string[]};
   if (/^(?:\/context|use the get_research_context tool)[.!]?$/i.test(message)) {
     if (!cfg.ready) return unavailable(describeConfigState(cfg),rev);
