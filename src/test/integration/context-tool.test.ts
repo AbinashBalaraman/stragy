@@ -30,12 +30,9 @@ async function setup(catalog=row, response=reply([tool])) {
 }
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
 
-it('requires consent and requests exactly one bounded tool without sharing workspace or chat',async()=>{
+it('requests exactly one bounded tool without a passphrase and never shares workspace or chat',async()=>{
   const {app,fetch}=await setup();
-  const guest=await request(app).post(endpoint).send(input);
-  expect(guest.body.method).toBe('unavailable');
-  expect(fetch).not.toHaveBeenCalled();
-  const res=await request(app).post(endpoint).set(headers).send(input);
+  const res=await request(app).post(endpoint).send(input);
   expect(res.body).toMatchObject({kind:'conversation',method:'external_ai',provider:{name:'get_research_context',aiGenerated:false}});
   expect(res.body.message).toContain('instrument #1');
   expect(res.body.message).toContain('No active screen was shared.');

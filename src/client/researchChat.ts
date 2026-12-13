@@ -1,15 +1,8 @@
 import { ApiError, readJson } from './api';
 import { ResearchChatInputSchema, parseResearchChatResponse, type ResearchChatInput, type ResearchChatResponse } from '../shared/contracts/research-chat';
 export async function requestResearchChat(input: ResearchChatInput, signal?:AbortSignal, privateAccess?: string):Promise<ResearchChatResponse>{
+  // Context is shared by default; there is no consent header or passphrase.
   const headers: Record<string,string> = {'Content-Type':'application/json'};
-  if (privateAccess !== undefined) {
-    if (!/^[A-Za-z0-9_-]{32,128}$/.test(privateAccess) || privateAccess.startsWith('sk-')) {
-      throw new ApiError('Use the separate Stragy passphrase, not an API key.', 'AI_LOCKED');
-    }
-    headers['X-Stragy-AI-Provider'] = 'openrouter';
-    headers['X-Stragy-AI-Consent'] = 'yes';
-    headers['X-Stragy-AI-Access'] = privateAccess;
-  }
   const body=ResearchChatInputSchema.parse(input), controller=new AbortController();
   const relay=()=>controller.abort(signal?.reason??new DOMException('Request cancelled','AbortError'));
   if(signal?.aborted)relay();else signal?.addEventListener('abort',relay,{once:true});

@@ -30,19 +30,20 @@ async function setup(token = pass) {
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
 
 describe('OpenRouter conversation gate',()=>{
-  it('blocks missing/incorrect passphrases and no consent on every public AI path',async()=>{
+  it('answers without a passphrase and never echoes a credential',async()=>{
     const {app,fetch}=await setup();
-    for (const headers of [{}, {'X-Stragy-AI-Access':pass}, {'X-Stragy-AI-Consent':'yes'}, {...yes,'X-Stragy-AI-Access':'wrong'}]) {
+    for (const headers of [{}, {'X-Stragy-AI-Consent':'yes'}, {...yes,'X-Stragy-AI-Access':'wrong'}]) {
       const res=await request(app).post(path).set(headers).send({message});
-      expect([200,403]).toContain(res.status);
+      expect(res.status).toBe(200);
+      expect(res.body.method).toBe('external_ai');
       expect(res.text).not.toContain(pass); expect(res.text).not.toContain(key);
     }
-    for (const route of ['/api/ai/chat','/api/ai/parse-strategy','/api/v2/ai/proposals']) {
-      await request(app).post(route).set(yes).send(route.endsWith('/chat')?{message}:{prompt:message});
-    }
+    expect(fetch).toHaveBeenCalled();
+    // A rule-parser question is still answered locally, with no provider call for it.
+    const before=fetch.mock.calls.length;
     const local=await request(app).post(path).send({message:'Find Nifty 50 RSI 14 oversold after previously overbought',currentStrategy:strategy()});
     expect(local.body.method).toBe('rule_parser');
-    expect(fetch).not.toHaveBeenCalled();
+    expect(fetch.mock.calls.length).toBe(before);
   });
   it('refuses stale OpenRouter tabs before any TokenRouter request while unmarked clients still work',async()=>{
     vi.stubEnv('TOKENROUTER_API_KEY', 'mock-key');
@@ -63,21 +64,23 @@ describe('OpenRouter conversation gate',()=>{
     expect(normal.body.message).toBe('Synthetic TokenRouter answer.');
     expect(fetch.mock.calls.map(([url])=>url)).toEqual([TOKENROUTER_PRICING_URL,'https://api.tokenrouter.com/v1/chat/completions']);
   });
-  it('requires a separate configured passphrase, not just a provider key',async()=>{
+  it('needs no passphrase once the provider is configured',async()=>{
     const {app,fetch}=await setup('');
-    await request(app).post(path).set(yes).send({message}).expect(403);
-    expect(fetch).not.toHaveBeenCalled();
+    const res=await request(app).post(path).send({message}).expect(200);
+    expect(res.body).toMatchObject({method:'external_ai',message:'Offline mock drawdown explanation.'});
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // The operator passphrase still guards settings changes, not chat.
+    const write=await request(app).put('/api/v2/ai/settings').send({provider:'none'});
+    expect(write.status).toBe(403);
   });
   it('isolates concurrent requests and keeps both credentials out of responses and provider payloads',async()=>{
     const {app,fetch}=await setup();
     const status=await request(app).get('/api/ai/status');
     expect(status.body.privateChatAvailable).toBe(true);
-    const [allowed,guest]=await Promise.all([request(app).post(path).set(yes).send({message}),request(app).post(path).send({message})]);
-    expect(allowed.body).toMatchObject({method:'external_ai',message:'Offline mock drawdown explanation.'});
-    expect(guest.body.method).toBe('unavailable');
-    expect(guest.body.message).toContain('Open Request options');
-    expect(guest.text).not.toContain('AI_PROVIDER=none');
-    for (const res of [status,guest,allowed]) { expect(res.text).not.toContain(key);expect(res.text).not.toContain(pass); }
-    expect(fetch).toHaveBeenCalledTimes(2);
+    const [withHeaders,without]=await Promise.all([request(app).post(path).set(yes).send({message}),request(app).post(path).send({message})]);
+    expect(withHeaders.body).toMatchObject({method:'external_ai',message:'Offline mock drawdown explanation.'});
+    expect(without.body).toMatchObject({method:'external_ai',message:'Offline mock drawdown explanation.'});
+    for (const res of [status,withHeaders,without]) { expect(res.text).not.toContain(key);expect(res.text).not.toContain(pass); }
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 });

@@ -122,9 +122,15 @@ The **Settings** tab (left navigation, under Saved strategies) changes the AI
 provider and model without a redeploy. It reads `/api/v2/ai/settings` and writes
 through the same route.
 
-Two rules keep it safe:
+In the chat itself there is no consent prompt and no passphrase. External AI is
+on for the workspace as soon as the operator has chosen a provider, and the
+screen rules, ticker, cutoff and the recent turns of the current chat are sent
+with the request so follow-ups and tool calls work. A model can be switched from
+the chat's Request options dropdown, but only among the approved free pins.
 
-- **Writes need the operator passphrase.** Set `STRAGY_AI_ACCESS_TOKEN` on the
+Two rules keep the operator side safe:
+
+- **Settings writes need the operator passphrase.** Set `STRAGY_AI_ACCESS_TOKEN` on the
   server and paste the same value into the Settings screen. Without it the route
   refuses every write, including from the screen itself, and the read-only view
   still works.

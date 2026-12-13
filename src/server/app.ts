@@ -114,11 +114,11 @@ export async function createApp(deps: AppDependencies = {}) {
     return { provider, model, policy, keyPresent: Boolean(key), ready: Boolean(spec) && Boolean(key) && modelUsable };
   };
   const aiGate = () => { const selection = aiSelection(); return selection.provider === 'openrouter' && selection.policy === 'free-only'; };
+  // Chat no longer asks for a passphrase: the operator chose the provider and
+  // model once, and the free-only pin check still runs before every call.
   const privateChatReady = () => {
     const selection = aiSelection();
-    return aiGate() && /^[A-Za-z0-9_-]{32,128}$/.test(accessToken)
-      && !accessToken.startsWith('sk-') && accessToken !== process.env.OPENROUTER_API_KEY
-      && isOpenRouterFreePin(selection.model) && selection.ready;
+    return aiGate() && isOpenRouterFreePin(selection.model) && selection.ready;
   };
   app.use('/api', (req, _res, next) => {
     // Settings changes are authorised by the operator passphrase on the route
@@ -134,7 +134,7 @@ export async function createApp(deps: AppDependencies = {}) {
     if (marked && (!aiGate() || (expected !== undefined && expected !== 'openrouter'))) {
       return next(new ApiFailure(409, 'AI_PROVIDER_CHANGED', 'Private AI configuration changed. Reload before sending a new request. Nothing was forwarded.'));
     }
-    if (aiGate()) return openRouterConsent.run(privateChatReady() ? 'locked' : 'disabled', next);
+    if (aiGate()) return openRouterConsent.run(privateChatReady() ? 'allowed' : 'disabled', next);
     next();
   });
   app.use(express.json({ limit: config.MAX_BODY_BYTES }));
@@ -218,6 +218,16 @@ export async function createApp(deps: AppDependencies = {}) {
       throw error;
     }
   }));
+  // Choosing among the approved free pins is safe without a passphrase: it
+  // cannot reach a paid model or change the provider. Changing the provider,
+  // model family or keys stays behind the operator passphrase above.
+  app.put('/api/v2/ai/model', wrap(async (req, res) => {
+    if (!aiGate()) throw new ApiFailure(409, 'AI_NOT_ON_OPENROUTER', 'Choose OpenRouter in Settings before picking a model here. Nothing was changed.');
+    const model = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+    if (!isOpenRouterFreePin(model)) throw new ApiFailure(422, 'MODEL_NOT_PINNED', 'Choose one of the approved free models. Nothing was changed.');
+    const next = await aiSettings.save({ provider: 'openrouter', model }, process.env);
+    res.json({ success: true, provider: next.provider, model: next.model });
+  }));
   app.delete('/api/v2/ai/settings', wrap(async (req, res) => { requireOperator(req); res.json(await aiSettings.reset()); }));
   app.get('/api/ai/status', (_req, res) => res.json({ success: true, ...getAIStatus(), privateChatAvailable: privateChatReady(), localToolsAvailable:localMarketEnabled(config, _req), ...(simulationEnabled(config)&&localMarketEnabled(config,_req)?{chartSimulationAvailable:true,chartHistoryAvailable:historyConfigured(),chartCalendarAvailable:process.env.STRAGY_SIMULATION_CALENDAR==='1'&&process.env.STRAGY_SIMULATION_SESSIONS==='1',chartSessionAvailable:process.env.STRAGY_SIMULATION_SESSIONS==='1',chartEventsAvailable:process.env.STRAGY_SIMULATION_EVENTS==='1'}:{}) }));
   const promptInput = z.object({ prompt: z.string().min(1).max(4000), symbolId: IdSchema.optional() });
@@ -300,9 +310,10 @@ export async function createApp(deps: AppDependencies = {}) {
     }
     const key = parse(z.uuid(), req.get('Idempotency-Key'));
     const input = parse(z.strictObject({request:z.string().trim().min(1).max(4000), trusted:z.boolean().default(false)}), req.body);
-    const planning = req.get('X-Stragy-AI-Consent') === 'yes';
-    if (planning && (!aiGate() || !privateChatReady() || req.get('X-Stragy-AI-Provider') !== 'openrouter'
-      || !tokenMatches(req.get('X-Stragy-AI-Access') ?? '', accessToken))) {
+    // No consent header is required any more: the operator already chose the
+    // provider, and the pin + readiness checks still run per request.
+    const planning = aiGate();
+    if (planning && !privateChatReady()) {
       throw new ApiFailure(403, 'AI_LOCKED', 'Unlock private AI or choose a direct tool.');
     }
     if (activeTools.has(key)) throw new ApiFailure(409, 'DUPLICATE_ACTION', 'This action has already been received. It was not repeated.');
@@ -314,11 +325,8 @@ export async function createApp(deps: AppDependencies = {}) {
     res.json(await runMarketCommand({...input,fixtureLab:deps.fixtureLab,allowPlanning:planning,key,jobs:deps.jobs,signal:controller.signal}));
   }));
   app.post('/api/v2/research-chat', wrap(async (req, res) => {
-    if (!aiGate() || req.get('X-Stragy-AI-Consent') !== 'yes') return res.json(await researchChat(req.body));
-    const supplied = req.get('X-Stragy-AI-Access') ?? '';
-    if (!privateChatReady() || !tokenMatches(supplied, accessToken)) {
-      throw new ApiFailure(403, 'AI_LOCKED', 'Private AI is locked. Check your Stragy passphrase or turn off private AI.');
-    }
+    if (!aiGate()) return res.json(await researchChat(req.body));
+    if (!privateChatReady()) throw new ApiFailure(503, 'AI_UNAVAILABLE', 'The selected model is not usable right now. Nothing was sent to a provider.');
     return res.json(await openRouterConsent.run('allowed', () => researchChat(req.body)));
   }));
   app.post('/api/ai/scan-live', (_req, _res, next) => next(new ApiFailure(422, 'EXPLICIT_SCAN_REQUIRED', 'Build or select a validated strategy and request a scan explicitly.')));

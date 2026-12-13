@@ -127,7 +127,7 @@ export const AiCopilotDock: React.FC<Props> = ({
   const [memory, setMemory] = useState<ScreenMemory | null>(initial.context);
   const [restored, setRestored] = useState(Boolean(initial.context));
   const [expanded, setExpanded] = useState(false);
-  const [privateAI, setPrivateAI] = useState(false);
+  const [privateAI, setPrivateAI] = useState(true);
   const [privateAvailable, setPrivateAvailable] = useState(false);
   const [modelPins, setModelPins] = useState<{id:string;label:string}[]>([]);
   const [modelChoice, setModelChoice] = useState('');
@@ -161,7 +161,6 @@ export const AiCopilotDock: React.FC<Props> = ({
   const marketRead = useRef<string|undefined>(undefined);
   const marketScan = useRef<ScanHandoff|null>(null);
   const marketRequest = useRef<AbortController | null>(null);
-  const passphrase = useRef<HTMLInputElement>(null);
   const checkPrivateChat = async () => {
     try {
       const response = await fetch('/api/ai/status', { mode: 'same-origin', redirect: 'error', cache: 'no-store' });
@@ -195,34 +194,19 @@ export const AiCopilotDock: React.FC<Props> = ({
       return false;
     }
   };
-  const [shareContext, setShareContext] = useState(false);
-  const [shareTurns, setShareTurns] = useState(false);
+  const [shareContext, setShareContext] = useState(true);
+  const [shareTurns, setShareTurns] = useState(true);
   // This optional, in-memory window never includes restored text, local
   // approvals, job responses or account records. It resets with the chat.
   const turns = useRef<{ role: 'user' | 'assistant'; text: string }[]>([]);
   // Per-chat history never crosses an explicit private access boundary, even
   // if a response from the previous window arrives after locking.
-  const togglePrivateAI = (allowed: boolean) => {
-    marketRead.current = undefined;
-    marketScan.current = null;
-    turns.current = [];
-    setShareTurns(false);
-    setShareContext(false);
-    if (!allowed) {
-      setTrustedDemo(false);
-      autoRun.current = null;
-      marketRequest.current?.abort();
-    }
-    setPrivateAI(allowed);
-  };
+;
   const saveModel = async (id: string) => {
     if (!id) return;
-    const pass = passphrase.current?.value?.trim() ?? '';
-    if (!pass) { setModelNote('Paste the passphrase below to change the model.'); return; }
     try {
-      const response = await fetch('/api/v2/ai/settings', {
-        method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Stragy-AI-Access': pass },
-        body: JSON.stringify({ provider: 'openrouter', model: id }),
+      const response = await fetch('/api/v2/ai/model', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: id }),
       });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
@@ -230,7 +214,7 @@ export const AiCopilotDock: React.FC<Props> = ({
         return;
       }
       setModelChoice(id);
-      setModelNote('Saved. Applies to the whole workspace, not only this chat.');
+      setModelNote('Saved. Applies to the whole workspace.');
     } catch { setModelNote('Could not reach the server.'); }
   };
   const privateLocked = privateAvailable && !privateAI;
@@ -1227,7 +1211,7 @@ export const AiCopilotDock: React.FC<Props> = ({
         }
         if (/^market_backtest\b/i.test(request)) { onCompactBacktest?.(); setValidatedResult(null); completedCutoff.current = undefined; }
         const data = await requestMarketTool(request, trustedDemo, controller.signal,
-          privateAI && privateAvailable ? passphrase.current?.value ?? '' : undefined);
+          undefined);
         if (generation.current !== owned || controller.signal.aborted) return;
         const result = data.result;
         const ev = result?.evidence;
@@ -1369,7 +1353,7 @@ export const AiCopilotDock: React.FC<Props> = ({
           strategy: activeMemory.strategy, universe: activeMemory.universe,
           mode: activeMemory.mode, asOf: activeMemory.asOf, focusSymbolId: focusedSymbol?.id,
         } } : {}),
-      }, controller.signal, privateAI && privateAvailable ? passphrase.current?.value ?? '' : undefined);
+      }, controller.signal, undefined);
       if (generation.current !== owned) return;
       if (data.originatingRevision !== originatingRevision) throw new Error('This research response is stale.');
       if (pendingDraft && (data.kind === 'proposal' || data.kind === 'screen')) {
@@ -1860,7 +1844,7 @@ export const AiCopilotDock: React.FC<Props> = ({
                         </label>
                         <p className="text-neutral-400">This chat only. No orders. Use /market with a tool name for local research, or plain English with private AI.</p>
                       </div>}
-                      {privateAvailable && <div className="mb-3 space-y-2 text-xs text-neutral-200">
+                      {privateAvailable && <div className="mb-3 text-xs text-neutral-200">
                         <label className="block">Model
                           <select aria-label="Model" className="mt-1 w-full rounded bg-black/30 p-2" value={modelChoice}
                             onChange={event => void saveModel(event.target.value)}>
@@ -1869,36 +1853,7 @@ export const AiCopilotDock: React.FC<Props> = ({
                           </select>
                         </label>
                         {modelNote && <p role="status" className={modelNote.startsWith('Saved') ? 'text-emerald-300' : 'text-amber-300'}>{modelNote}</p>}
-                        <label className="flex gap-2">
-                          <input type="checkbox" checked={privateAI} onChange={event => togglePrivateAI(event.target.checked)} />
-                          Allow OpenRouter to receive my requests and current strategy in this chat.
-                        </label>
-                        {privateAI && <label className="block">Stragy passphrase (not an API key)
-                          <input ref={passphrase} type="password" autoComplete="off" maxLength={128} spellCheck={false}
-                            className="mt-1 w-full rounded bg-black/30 p-2" />
-                        </label>}
                       </div>}
-                      <label className="flex gap-2 text-xs text-neutral-300">
-                        <input type="checkbox" checked={allowLocal} onChange={event => setAllowLocal(event.target.checked)} />
-                        Allow local keyword fallback (not AI)
-                      </label>
-                      <details className="mt-2 text-xs text-neutral-300">
-                        <summary className="cursor-pointer text-neutral-400">What gets shared</summary>
-                        <label className="mt-2 flex gap-2">
-                          <input type="checkbox" disabled={savedScreenOnly || privateLocked} checked={shareContext && !savedScreenOnly && !privateLocked} onChange={event => setShareContext(event.target.checked)} />
-                          Include active screen rules, ticker and cutoff with follow-ups.
-                        </label>
-                        <label className="mt-2 flex gap-2">
-                          <input type="checkbox" disabled={privateLocked} checked={shareTurns && !privateLocked} onChange={event => {
-                            marketRead.current = undefined;
-                            marketScan.current = null;
-                            turns.current = [];
-                            setShareTurns(event.target.checked);
-                          }} />
-                          Share up to four subsequent exchanges in this chat.
-                        </label>
-                        <p className="mt-2 text-[11px] text-neutral-500">Local tools can explain your rules, switch stocks and draft explicit risk changes without an AI call.</p>
-                      </details>
                     </div>
                   </details>
                   <div className="chat-send">
@@ -1919,9 +1874,7 @@ export const AiCopilotDock: React.FC<Props> = ({
               setPrompt(replacedPrompt); setReplacedPrompt(''); field.current?.focus();
             }}>Undo</button></div>}
             {trustedDemo && <p role="status" className="chat-extra">Immediate demo scans and backtests are enabled.</p>}
-            {privateAI && privateAvailable && <p role="status" className="text-xs text-amber-200">
-              OpenRouter allowed. Type /context for a read-only tool check. <button type="button" className="underline" onClick={() => togglePrivateAI(false)}>Lock private AI</button>
-            </p>}
+            {privateAvailable && <p className="text-xs text-neutral-500">External AI is on for this workspace. Type /context for a read-only tool check.</p>}
             {((shareContext && !savedScreenOnly) || shareTurns) && <p role="status" className="text-xs text-amber-200">
               Extra context enabled for configured AI: {[shareContext && !savedScreenOnly && 'screen rules', shareTurns && 'recent exchanges'].filter(Boolean).join(' and ')}.
             </p>}

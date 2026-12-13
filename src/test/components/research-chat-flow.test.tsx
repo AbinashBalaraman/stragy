@@ -182,70 +182,42 @@ describe('browser-scoped research memory', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it('keeps local memory off the network by default and shares the validated cutoff only if enabled', async () => {
+  it('shares the validated screen context automatically', async () => {
     await remember();
     mount();
     sendText('explain ATR');
     await waitFor(() => expect(requestResearchChat).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(requestResearchChat).mock.calls[1][0].screenContext).toBeUndefined();
-    fireEvent.click(screen.getByText('Request options'));
-    fireEvent.click(screen.getByLabelText(/Include active screen rules/));
-    await waitFor(() => expect(screen.queryByText(/Preparing a response/)).toBeNull());
-    sendText('explain the entry criteria');
-    await waitFor(() => expect(requestResearchChat).toHaveBeenCalledTimes(3));
-    const payload = vi.mocked(requestResearchChat).mock.calls[2][0];
+    const payload = vi.mocked(requestResearchChat).mock.calls[1][0];
     expect(payload.screenContext).toMatchObject({asOf:'2026-10-15', mode:'real', focusSymbolId:7, universe:'NIFTY_50'});
-    expect(payload.history).toEqual([]);
   });
 
-  it.each(['lock','uncheck'])('clears both sharing options and excludes local edits after %s', async action => {
-    vi.stubGlobal('fetch', async () => Response.json({privateChatAvailable:true}));
-    mount();
-    fireEvent.click(screen.getByText('Request options'));
-    const permission = await screen.findByRole('checkbox', {name:/Allow OpenRouter/});
-    const share = screen.getByLabelText(/Share up to four/) as HTMLInputElement;
-    const context = screen.getByLabelText(/Include active screen/) as HTMLInputElement;
-    expect(share.disabled).toBe(true);
-    fireEvent.click(permission);
-    fireEvent.click(share);
-    fireEvent.click(context);
-    vi.mocked(requestResearchChat).mockImplementationOnce(async input => ({
-      schemaVersion:1,kind:'conversation',message:'First answer',method:'external_ai',
-      originatingRevision:input.originatingRevision ?? null,provider:{name:'openrouter',model:'fixture',aiGenerated:true},warnings:[],
-    }));
-    sendText('Explain a drawdown');
-    await screen.findByText('First answer');
-    fireEvent.click(action === 'lock' ? screen.getByRole('button',{name:'Lock private AI'}) : permission);
-    expect(share.checked || context.checked).toBe(false);
-    expect(share.disabled && context.disabled).toBe(true);
-    sendText('set stop loss to 3%');
-    await screen.findByRole('article',{name:'Draft proposal'});
-    fireEvent.click(permission);
-    expect(share.checked || context.checked).toBe(false);
-    fireEvent.click(share);
-    sendText('Explain volatility');
-    await waitFor(()=>expect(requestResearchChat).toHaveBeenCalledTimes(3));
-    expect(vi.mocked(requestResearchChat).mock.calls.map(([input])=>input.history)).toEqual([[],[],[]]);
-  });
-
-  it('shares only opted-in recent turns, never restored messages or local approvals', async () => {
+  it('shares external turns automatically but never local ones, restored messages or approvals', async () => {
     await remember();
     mount();
-    fireEvent.click(screen.getByText('Request options'));
-    fireEvent.click(screen.getByLabelText(/Share up to four/));
     sendText('run it');
     await screen.findByText(/no current backtest review to approve/);
     sendText('set stop loss to 3%');
     await screen.findByRole('article', {name:'Draft proposal'});
+    // Local turns are not provider turns, so nothing is shared with the model yet.
     expect(vi.mocked(requestResearchChat).mock.calls[1][0].history).toEqual([]);
+    const external = { schemaVersion: 1 as const, kind: 'conversation' as const, method: 'external_ai' as const,
+      originatingRevision: null, provider: { name: 'openrouter', model: 'fixture', aiGenerated: true }, warnings: [] as string[] };
+    vi.mocked(requestResearchChat).mockImplementationOnce(async input => ({ ...external, originatingRevision: input.originatingRevision ?? null, message: 'An external answer.' }));
     sendText('explain ATR');
-    await waitFor(() => expect(requestResearchChat).toHaveBeenCalledTimes(3));
-    const history = vi.mocked(requestResearchChat).mock.calls[2][0].history;
+    await screen.findByText('An external answer.');
+    expect(vi.mocked(requestResearchChat).mock.calls[2][0].history).toEqual([]);
+    vi.mocked(requestResearchChat).mockImplementationOnce(async input => ({ ...external, originatingRevision: input.originatingRevision ?? null, message: 'A second external answer.' }));
+    sendText('explain volatility');
+    await screen.findByText('A second external answer.');
+    const history = vi.mocked(requestResearchChat).mock.calls[3][0].history;
     expect(history).toHaveLength(2);
-    expect(history?.[0]).toEqual({role:'user', text:'set stop loss to 3%'});
-    expect(history?.[1].role).toBe('assistant');
-    fireEvent.click(screen.getByRole('button',{name:'New chat'}));
-    expect((screen.getByLabelText(/Share up to four/) as HTMLInputElement).checked).toBe(false);
+    expect(history?.[0]).toEqual({ role: 'user', text: 'explain ATR' });
+    expect(history?.[1]).toEqual({ role: 'assistant', text: 'An external answer.' });
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    vi.mocked(requestResearchChat).mockImplementationOnce(async input => ({ ...external, originatingRevision: input.originatingRevision ?? null, message: 'Fresh chat answer.' }));
+    sendText('explain ATR again');
+    await screen.findByText('Fresh chat answer.');
+    expect(vi.mocked(requestResearchChat).mock.calls[4][0].history).toEqual([]);
   });
 });
 

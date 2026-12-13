@@ -30,13 +30,8 @@ const output = z.object({
 export async function requestMarketTool(request:string, trusted:boolean, signal:AbortSignal, privateAccess?:string) {
   const headers:Record<string,string> = {'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()};
   const direct = /^market_/i.test(request);
-  if (!direct) {
-    if (privateAccess === undefined) throw new ApiError('Choose a direct tool, or unlock private AI in Request options for plain English.');
-    if (!/^[A-Za-z0-9_-]{32,128}$/.test(privateAccess) || privateAccess.startsWith('sk-')) throw new ApiError('Use the separate Stragy passphrase, not an API key.');
-    headers['X-Stragy-AI-Provider'] = 'openrouter';
-    headers['X-Stragy-AI-Consent'] = 'yes';
-    headers['X-Stragy-AI-Access'] = privateAccess;
-  }
+  // Plain English is allowed whenever the operator has configured external AI.
+  // No passphrase and no consent header: the server checks readiness per request.
   const data = output.safeParse(await readJson(await fetch('/api/v2/market-tools', {
     method:'POST', mode:'same-origin', redirect:'error', headers, body:JSON.stringify({request, trusted}),
     signal:AbortSignal.any([signal, AbortSignal.timeout(90000)]),
