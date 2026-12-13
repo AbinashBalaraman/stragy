@@ -7,7 +7,6 @@ import {
   YAxis,
   Tooltip,
   CartesianGrid,
-  Legend,
   AreaChart,
   Area
 } from 'recharts';
@@ -51,15 +50,35 @@ export interface StrategyComparisonViewProps {
   onDisplayStateChange?: (next: VisitorComparisonDisplayState) => void;
 }
 
-const PALETTE = [
-  '#00ffa3', // Mint (Primary)
-  '#38bdf8', // Sky
-  '#f59e0b', // Amber
-  '#a855f7', // Purple
-  '#f43f5e', // Rose
-  '#06b6d4', // Cyan
-  '#ec4899', // Pink
-];
+// The matrix admits a baseline plus up to 12 comparison runs. Allocate by run
+// identity in loaded order, never by hashes or the table's current sort order.
+const PALETTE = ['#087760', '#b34520', '#305daf', '#7d45a3', '#a02e75', '#106b88',
+  '#825b0d', '#5539c1', '#b13246', '#28683a', '#6c4c3d', '#166482', '#5c606c'];
+const lineDash = (index: number) => [undefined, '7 3', '2 3', '8 3 2 3'][index % 4];
+const seriesLabel = (name: string, index: number) => {
+  const letters = Array.from(name || 'Strategy');
+  return '#' + (index + 1) + ' ' + (letters.length > 18 ? letters.slice(0, 17).join('') + '…' : name || 'Strategy');
+};
+const money = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
+
+function ComparisonReadout({ active, label, payload, drawdown }: {
+  active?: boolean;
+  label?: unknown;
+  payload?: readonly { name?: unknown; value?: unknown; color?: string }[];
+  drawdown?: boolean;
+}) {
+  if (!active || !payload?.length) return null;
+  return <div className="matrix-readout" role="status">
+    <strong>{String(label ?? '')}</strong>
+    <dl>{payload.map(({ name, value, color }, index) => (
+      <div key={index}>
+        <dt><i aria-hidden="true" style={{ backgroundColor: color }}/><span>{String(name ?? '')}</span></dt>
+        <dd>{typeof value !== 'number' || !Number.isFinite(value) ? 'N/A'
+          : drawdown ? (value === 0 ? '0.00' : (-Math.abs(value)).toFixed(2)) + '%' : money.format(value)}</dd>
+      </div>
+    ))}</dl>
+  </div>;
+}
 
 const fmtNum = (v?: number | null, decimals: number = 2): string => {
   if (v === undefined || v === null || isNaN(v)) return 'N/A';
@@ -92,6 +111,23 @@ function formatRiskSetting(setting: RiskSetting): string {
       ? '(' + setting.atrPeriod + ')' : ' (period not recorded)');
     default: return 'Not recorded';
   }
+}
+
+// A displayed zero on an untraded run is not evidence of superior risk.
+function leaders(runs: BacktestResponse[], metric: 'sharpeRatio' | 'totalReturnPercent' | 'maxDrawdownPercent') {
+  const measured = runs.filter(run => Number.isFinite(run.metrics[metric]));
+  if (measured.length < 2) return [];
+  const values = measured.map(run => run.metrics[metric]!);
+  const best = metric === 'maxDrawdownPercent' ? Math.min(...values) : Math.max(...values);
+  return measured.filter(run => run.metrics[metric] === best);
+}
+
+function SharedLead({ label, runs, value }: { label: string; runs: BacktestResponse[]; value: string }) {
+  if (!runs.length) return null;
+  return <div className="matrix-highlight matrix-shared">
+    <h4>{label}</h4>
+    <p>Tied at {value} across {runs.length} runs.</p>
+  </div>;
 }
 
 export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
@@ -151,23 +187,13 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
     onDisplayStateChange?.(next);
   }, [display, onDisplayStateChange]);
 
-  // Find Top Performer by Sharpe Ratio
-  const topPerformer = useMemo(() => {
-    if (!canRank || !allResults.some(r => Number.isFinite(r.metrics.sharpeRatio))) return null;
-    return allResults.filter(r => Number.isFinite(r.metrics.sharpeRatio)).sort((a, b) => (b.metrics?.sharpeRatio ?? -Infinity) - (a.metrics?.sharpeRatio ?? -Infinity))[0];
-  }, [allResults, canRank]);
-
-  // Find Highest Return Winner
-  const highestReturn = useMemo(() => {
-    if (!canRank) return null;
-    return [...allResults].sort((a, b) => (b.metrics?.totalReturnPercent || 0) - (a.metrics?.totalReturnPercent || 0))[0];
-  }, [allResults, canRank]);
-
-  // Find Lowest Drawdown Strategy
-  const lowestDrawdown = useMemo(() => {
-    if (!canRank) return null;
-    return [...allResults].sort((a, b) => (a.metrics?.maxDrawdownPercent || 0) - (b.metrics?.maxDrawdownPercent || 0))[0];
-  }, [allResults, canRank]);
+  const measuredRuns = canRank ? allResults.filter(run => run.metrics.totalTrades > 0) : [];
+  const sharpeLeaders = leaders(measuredRuns, 'sharpeRatio');
+  const returnLeaders = leaders(measuredRuns, 'totalReturnPercent');
+  const drawdownLeaders = leaders(measuredRuns, 'maxDrawdownPercent');
+  const topPerformer = sharpeLeaders.length === 1 ? sharpeLeaders[0] : null;
+  const highestReturn = returnLeaders.length === 1 ? returnLeaders[0] : null;
+  const lowestDrawdown = drawdownLeaders.length === 1 ? drawdownLeaders[0] : null;
 
   const sortedResults = useMemo(
     () => sortVisitorComparisonRuns(allResults, sortKey, sortAsc),
@@ -389,11 +415,15 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
     if (!review) setActionStatus(null);
     patchDisplay({ visibleSeries: toggleComparisonVisibility(visibleSeries, runId) });
   };
-  const colorFor = (runId: string) => {
-    let hash = 0;
-    for (const char of runId) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-    return PALETTE[hash % PALETTE.length];
-  };
+  const seriesColors = useMemo(() => new Map(allResults.map((run, index) => [
+    run.backtestId, PALETTE[index] ?? 'hsl(' + ((index * 137.5) % 360) + ', 62%, 33%)',
+  ])), [allResults]);
+  const colorFor = (runId: string) => seriesColors.get(runId);
+  const runNumber = (run: BacktestResponse) => '#' + (allResults.indexOf(run) + 1);
+  // Touch synthesizes a mouseleave after each tap. Pin that point until the
+  // next tap or blur; regular mouse and keyboard interactions stay native.
+  const [tappingChart, setTappingChart] = useState(false);
+  const tooltipTrigger = tappingChart ? 'click' : 'hover';
 
   if (!currentResult) {
     return (
@@ -409,7 +439,7 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
   const symbolTicker = currentResult.symbol?.ticker || 'NSE';
 
   return (
-    <div className="space-y-5">
+    <div className="run-comparison space-y-5">
       {/* Top Banner & Quick Sweep Toolbar */}
       <div className="p-4 sm:p-5 bg-[#161619]/90 border border-[#1d1d21] rounded-2xl shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -539,6 +569,11 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
         <p>Only runs with verified matching symbol, dataset, window, timeframe, currency, capital, fees and execution assumptions are ranked or overlaid. Run IDs are immutable; strategy names are not identities.</p>
         {compatibility.baselineIssues.length > 0 && <p role="alert">Baseline context is unverified: {compatibility.baselineIssues.join(', ')}. Ranking is disabled.</p>}
         {!canRank && <p>No verified compatible pair is available. Load another matching run to enable ranking.</p>}
+        {canRank && measuredRuns.length < allResults.length && <p className="matrix-no-trades">
+          <strong>No closed trades</strong> in {allResults.length - measuredRuns.length} of {allResults.length} compatible runs.
+          {' '}These runs stay in the chart and table, but not in the rankings.
+          {measuredRuns.length < 2 && ' Ranking needs at least two runs with closed trades.'}
+        </p>}
         {batchError && <p role="alert" className="text-red-400">{batchError}</p>}
         {compatibility.excluded.length > 0 && <div role="status">
           <p className="font-semibold">Excluded from rankings and overlays: {compatibility.excluded.length} incompatible or unverified runs.</p>
@@ -551,10 +586,13 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
       </section>
 
       {/* Podium / Highlight Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+      <div className="matrix-highlights">
+        {sharpeLeaders.length > 1 && <SharedLead label="Highest Sharpe" runs={sharpeLeaders} value={fmtNum(sharpeLeaders[0].metrics.sharpeRatio)} />}
+        {returnLeaders.length > 1 && <SharedLead label="Highest net return" runs={returnLeaders} value={signedReturn(returnLeaders[0].metrics.totalReturnPercent)} />}
+        {drawdownLeaders.length > 1 && <SharedLead label="Lowest Max Drawdown" runs={drawdownLeaders} value={fmtPct(drawdownLeaders[0].metrics.maxDrawdownPercent)} />}
         {/* Card 1: Top Sharpe Ratio Winner */}
         {topPerformer && (
-          <div className="p-4 bg-gradient-to-br from-emerald-950/40 via-[#161619] to-[#161619] border border-emerald-500/30 rounded-2xl shadow-sm relative overflow-hidden">
+          <div className="matrix-highlight">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
                 <Award className="w-3.5 h-3.5 text-emerald-400" />
@@ -564,8 +602,8 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
                 Sharpe: {fmtNum(topPerformer.metrics?.sharpeRatio)}
               </span>
             </div>
-            <h4 className="font-bold text-sm text-white mt-2 truncate">
-              {topPerformer.strategy?.name || 'Highest Sharpe'}
+            <h4 className="font-bold text-sm mt-2">
+              {runNumber(topPerformer)} {topPerformer.strategy?.name || 'Highest Sharpe'}
             </h4>
             <div className="mt-2.5 flex items-center justify-between text-xs pt-2 border-t border-[#1d1d21]">
               <span className="text-neutral-400">Net Return:</span>
@@ -592,7 +630,7 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
 
         {/* Card 2: Highest Return */}
         {highestReturn && (
-          <div className="p-4 bg-gradient-to-br from-cyan-950/40 via-[#161619] to-[#161619] border border-cyan-500/30 rounded-2xl shadow-sm relative overflow-hidden">
+          <div className="matrix-highlight">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
                 <TrendingUp className="w-3.5 h-3.5 text-cyan-400" />
@@ -602,8 +640,8 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
                 {signedReturn(highestReturn.metrics?.totalReturnPercent)}
               </span>
             </div>
-            <h4 className="font-bold text-sm text-white mt-2 truncate">
-              {highestReturn.strategy?.name || 'Highest net return'}
+            <h4 className="font-bold text-sm mt-2">
+              {runNumber(highestReturn)} {highestReturn.strategy?.name || 'Highest net return'}
             </h4>
             <div className="mt-2.5 flex items-center justify-between text-xs pt-2 border-t border-[#1d1d21]">
               <span className="text-neutral-400">Total Net P&L:</span>
@@ -630,7 +668,7 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
 
         {/* Card 3: Safest / Lowest Drawdown */}
         {lowestDrawdown && (
-          <div className="p-4 bg-gradient-to-br from-amber-950/30 via-[#161619] to-[#161619] border border-amber-500/30 rounded-2xl shadow-sm relative overflow-hidden">
+          <div className="matrix-highlight">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
@@ -640,8 +678,8 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
                 Max DD: {fmtPct(lowestDrawdown.metrics?.maxDrawdownPercent)}
               </span>
             </div>
-            <h4 className="font-bold text-sm text-white mt-2 truncate">
-              {lowestDrawdown.strategy?.name || 'Lowest drawdown'}
+            <h4 className="font-bold text-sm mt-2">
+              {runNumber(lowestDrawdown)} {lowestDrawdown.strategy?.name || 'Lowest drawdown'}
             </h4>
             <div className="mt-2.5 flex items-center justify-between text-xs pt-2 border-t border-[#1d1d21]">
               <span className="text-neutral-400">Calmar Ratio:</span>
@@ -722,33 +760,38 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
                 key={res.backtestId}
                 type="button"
                 aria-pressed={isVis}
-                aria-label={(res.strategy.name || 'Strategy ' + (idx + 1)) + ' · Run ' + res.backtestId}
+
                 onClick={() => handleToggleSeries(res.backtestId)}
                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-all ${
                   isVis ? 'bg-[#0c0c0e] border-[rgba(236,236,237,0.12)] text-neutral-200' : 'bg-[#0c0c0e]/40 border-[#1d1d21]/40 text-neutral-500 line-through'
                 }`}
               >
                 <span
-                  className="w-2.5 h-2.5 rounded-full"
+                  className="matrix-swatch"
                   style={{ backgroundColor: color, opacity: isVis ? 1 : 0.3 }}
                 />
-                <span className="truncate max-w-[140px]">{res.strategy?.name || `Strategy ${idx + 1}`}</span>
+                <span className="truncate max-w-[160px]" title={res.strategy.name}>{'#' + (idx + 1) + ' ' + (res.strategy.name || 'Strategy')}</span>
                 {isWinner && (
-                  <span className="text-[9px] px-1 rounded bg-emerald-500/20 text-emerald-400 font-bold uppercase">
+                  <span className="matrix-badge px-1 rounded">
                     Highest Sharpe
                   </span>
                 )}
+                <span className="sr-only"> · Run {res.backtestId}</span>
               </button>
             );
           })}
         </div>
 
         {/* Chart Canvas */}
-        <div className="h-72 sm:h-80 lg:h-96 w-full">
+        <div className="matrix-canvas h-72 sm:h-80 lg:h-96 w-full"
+          onPointerDown={event => setTappingChart(event.pointerType === 'touch')}
+          onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setTappingChart(false); }}
+          onKeyDown={() => setTappingChart(false)}
+        >
           <ResponsiveContainer width="100%" height="100%">
             {chartMetric === 'equity' ? (
               <LineChart data={multiEquityData} margin={{ top: 10, right: 15, left: -15, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" opacity={0.6} />
+                <CartesianGrid strokeDasharray="3 3" stroke="#dce1e7" />
                 <XAxis
                   dataKey="date"
                   stroke="#64748b"
@@ -762,27 +805,7 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
                   tickFormatter={val => `₹${((val || 0) / 1000).toFixed(0)}k`}
                   domain={['auto', 'auto']}
                 />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    borderColor: '#334155',
-                    borderRadius: '0.75rem',
-                    fontSize: '0.75rem',
-                    color: '#f8fafc',
-                    boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.5)'
-                  }}
-                  formatter={(val: any, name: string) => {
-                    const matchedRun = allResults.find(r => comparisonSeriesKey(r.backtestId, 'equity') === name);
-                    if (matchedRun) {
-                      const sName = matchedRun.strategy.name + ' (' + matchedRun.backtestId + ')';
-                      return [`₹${Number(val || 0).toLocaleString('en-IN')}`, sName];
-                    }
-                    if (name === 'benchmark') {
-                      return [`₹${Number(val || 0).toLocaleString('en-IN')}`, 'Instrument buy-and-hold'];
-                    }
-                    return [val, name];
-                  }}
-                />
+                <Tooltip trigger={tooltipTrigger} content={props => <ComparisonReadout {...props} />} isAnimationActive={false} />
                 <Line
                   type="monotone"
                   dataKey="benchmark"
@@ -790,7 +813,7 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
                   strokeDasharray="4 4"
                   strokeWidth={1.5}
                   dot={false}
-                  name="benchmark"
+                  name="Buy & hold" isAnimationActive={false}
                 />
                 {allResults.map((res, idx) => {
                   const isVis = visibleSeries[res.backtestId] !== false;
@@ -804,14 +827,15 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
                       stroke={color}
                       strokeWidth={idx === 0 || res === topPerformer ? 2.5 : 1.8}
                       dot={false}
-                      name={comparisonSeriesKey(res.backtestId, 'equity')}
+                      name={seriesLabel(res.strategy.name, idx)}
+                      strokeDasharray={lineDash(idx)} isAnimationActive={false}
                     />
                   );
                 })}
               </LineChart>
             ) : (
               <AreaChart data={multiEquityData} margin={{ top: 10, right: 15, left: -15, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" opacity={0.6} />
+                <CartesianGrid strokeDasharray="3 3" stroke="#dce1e7" />
                 <XAxis
                   dataKey="date"
                   stroke="#64748b"
@@ -822,26 +846,10 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
                 <YAxis
                   stroke="#64748b"
                   fontSize={10}
-                  tickFormatter={val => `-${val}%`}
+                  tickFormatter={val => (val === 0 ? '' : '-') + val + '%'}
                   domain={[0, 'auto']}
                 />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    borderColor: '#334155',
-                    borderRadius: '0.75rem',
-                    fontSize: '0.75rem',
-                    color: '#f8fafc'
-                  }}
-                  formatter={(val: any, name: string) => {
-                    const matchedRun = allResults.find(r => comparisonSeriesKey(r.backtestId, 'drawdown') === name);
-                    if (matchedRun) {
-                      const sName = matchedRun.strategy.name + ' (' + matchedRun.backtestId + ')';
-                      return [`-${Number(val || 0).toFixed(2)}%`, sName];
-                    }
-                    return [val, name];
-                  }}
-                />
+                <Tooltip trigger={tooltipTrigger} content={props => <ComparisonReadout {...props} drawdown />} isAnimationActive={false} />
                 {allResults.map((res, idx) => {
                   const isVis = visibleSeries[res.backtestId] !== false;
                   if (!isVis) return null;
@@ -855,7 +863,8 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
                       fill={color}
                       fillOpacity={0.08}
                       strokeWidth={1.8}
-                      name={comparisonSeriesKey(res.backtestId, 'drawdown')}
+                      name={seriesLabel(res.strategy.name, idx)}
+                      strokeDasharray={lineDash(idx)} isAnimationActive={false}
                     />
                   );
                 })}
@@ -929,7 +938,7 @@ export const StrategyComparisonView: React.FC<StrategyComparisonViewProps> = ({
                               {res.strategy.name || `Strategy ${index + 1}`}
                             </span>
                             {isWinner && (
-                              <span className="text-[10px] font-sans px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 font-bold border border-emerald-500/30">
+                              <span className="matrix-badge font-sans px-1.5 rounded">
                                 Highest Sharpe
                               </span>
                             )}

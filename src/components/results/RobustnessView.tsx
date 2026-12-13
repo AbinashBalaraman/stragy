@@ -36,17 +36,17 @@ function MonteCarlo({ model }: { model: MonteCarloResult }) {
         ['Paths with drawdown ≥ 15%', formatNumber(model.probDrawdownOver15, 1, '%')],
       ].map(([label, value]) => <div key={label} className={card}><dt className="text-neutral-400">{label}</dt><dd className="font-mono font-bold">{value}</dd></div>)}
     </dl>
-    <div className="h-64 w-full" aria-label="Simulated equity percentiles by step">
+    <div className="h-64 w-full" role="group" aria-label="Simulated equity percentiles by step">
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={chart} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#333" />
-          <XAxis dataKey="step" stroke="#999" fontSize={10} minTickGap={30} />
-          <YAxis stroke="#999" fontSize={10} tickFormatter={(v: number) => formatCurrency(v)} width={80} />
+          <CartesianGrid strokeDasharray="3 3" stroke="#dce1e7" />
+          <XAxis dataKey="step" stroke="#526175" fontSize={10} minTickGap={30} />
+          <YAxis domain={['auto', 'auto']} stroke="#526175" fontSize={10} tickFormatter={(v: number) => formatCurrency(v)} width={80} />
           <Tooltip labelFormatter={v => 'Step ' + v} formatter={v => formatCurrency(Number(v))} />
           <Legend />
-          <Line type="linear" dataKey="p90" stroke="#a8c7fa" dot={false} name="90th percentile" />
-          <Line type="linear" dataKey="p50" stroke="#ececed" dot={false} name="Median" />
-          <Line type="linear" dataKey="p10" stroke="#ff7777" dot={false} name="10th percentile" />
+          <Line type="linear" isAnimationActive={false} dataKey="p90" stroke="#3b61a5" dot={false} name="90th percentile" />
+          <Line type="linear" isAnimationActive={false} dataKey="p50" stroke="#087760" dot={false} name="Median" />
+          <Line type="linear" isAnimationActive={false} dataKey="p10" stroke="#b13246" dot={false} name="10th percentile" />
         </LineChart>
       </ResponsiveContainer>
     </div>

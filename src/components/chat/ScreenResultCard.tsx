@@ -6,6 +6,7 @@ import { getIndicatorLabel } from '../../shared/strategy/renderPlainLanguage';
 import { summarizeProviderFailures } from './researchFollowUp';
 
 interface Props {
+  articleRef?: React.Ref<HTMLElement>;
   plan: ResearchScreenPlan;
   demoMode?: boolean;
   result: ScanResult | null;
@@ -22,7 +23,7 @@ const methodLabel = (plan: ResearchScreenPlan) => plan.provider.aiGenerated
     ? 'Built-in RSI rule parser (not AI).'
     : 'Local planning (not AI).';
 
-export const ScreenResultCard: React.FC<Props> = ({ plan, demoMode, result, pending, error, busy, onPrepareBacktest, onCancelScan }) => {
+export const ScreenResultCard: React.FC<Props> = ({ articleRef, plan, demoMode, result, pending, error, busy, onPrepareBacktest, onCancelScan }) => {
   const observedInMatches = result
     ? result.matches.reduce((latest, match) => match.lastDate > latest ? match.lastDate : latest, '')
     : '';
@@ -37,7 +38,7 @@ export const ScreenResultCard: React.FC<Props> = ({ plan, demoMode, result, pend
   const throttled = result?.errors.some(item => item.code === 'PROVIDER_HTTP' && /HTTP 429/.test(item.message));
 
   return (
-    <article aria-label="Research screen" className="rounded-2xl border border-white/10 bg-[#171719] p-4 sm:p-5 space-y-4">
+    <article ref={articleRef} aria-label="Research screen" className="rounded-2xl border border-white/10 bg-[#171719] p-4 sm:p-5 space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-[11px] uppercase tracking-wide text-neutral-500">Read-only screen · {demo ? 'Illustrative universe, not official Nifty 50 membership' : 'Nifty 50'}</p>

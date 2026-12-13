@@ -1,6 +1,7 @@
 /** A target-only, generated study index. No provider, persistence, job,
  * images, observed prices or exchange calendar. Each series is ONE complete
  * snapshot published on the requested generated session, not a revision log. */
+import {agreedFamily} from '../../shared/patternFamily';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { ChartConditionSchema, evaluateChartCondition, type ChartCondition } from '../../shared/chartConditions';
@@ -13,7 +14,7 @@ const METHOD = 'generated-offline-study-v1';
 type Series = GeneratedIndexInput['series'][number] & { knownAt: string };
 type Member = Pick<Series, 'symbolId' | 'ticker'>;
 export type GeneratedStudyInput = Omit<GeneratedIndexInput, 'series'> & { series: Series[] };
-export type GeneratedStudyQuery = GeneratedIndexQuery & { condition?: ChartCondition; minScore?: number };
+export type GeneratedStudyQuery = GeneratedIndexQuery & { sameFamily?: true; condition?: ChartCondition; minScore?: number };
 
 const reasons = () => ({
   missing: 0, duplicate: 0, identity: 0, interval: 0, invalid: 0,
@@ -146,16 +147,21 @@ function seal<M extends Pick<Guard['manifest'], 'start' | 'asOf' | 'window' | 'c
     manifest,
     search(raw: unknown) {
       if (!row(raw)) throw new Error('INVALID_QUERY');
-      const { condition: request, minScore: floor, ...shape } = raw;
+      const { condition: request, minScore: floor, sameFamily, ...shape } = raw;
+      if (sameFamily !== undefined && (sameFamily !== true || request !== undefined)) throw new Error('INVALID_QUERY');
       guard.search(shape); // exact target, limit, finite bounds and flat-trace checks
       const filter = filterSchema.safeParse({ condition: request, minScore: floor });
       if (!filter.success) throw new Error('INVALID_QUERY');
       const { condition, minScore } = filter.data;
       const { trace, limit = 8 } = shape as GeneratedIndexQuery;
       const query = minmax(resample(trace))!;
+      const family = sameFamily ? agreedFamily(query) : undefined;
+      if (sameFamily && !family) throw new Error('AMBIGUOUS_PATTERN');
+      let excluded = 0;
       const qualified: Candidate[] = [];
       let conditionMiss = 0, belowScore = 0;
       for (const entry of entries) {
+        if (family && agreedFamily(entry.vector) !== family) { excluded++; continue; }
         let evidence: Evidence | undefined;
         if (condition) {
           const test = evaluateChartCondition(condition, entry.closes);
@@ -182,10 +188,11 @@ function seal<M extends Pick<Guard['manifest'], 'start' | 'asOf' | 'window' | 'c
         ...(evidence ? { ruleEvidence: evidence } : {}),
       }));
       const coverage = Object.freeze({
-        ...manifest.coverage, qualified: qualified.length, filteredOut: conditionMiss + belowScore,
+        ...manifest.coverage, qualified: qualified.length, filteredOut: conditionMiss + belowScore + excluded,
         conditionMiss, belowScore,
       });
       return Object.freeze({
+        ...(family ? {family:{name:family,matching:qualified.length,excluded}} : {}),
         ...manifest, coverage, trace: Object.freeze(finalTrace(query)), matches: Object.freeze(matches),
         ...(condition ? { condition: Object.freeze(condition), minScore } : {}),
       });

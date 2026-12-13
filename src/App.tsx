@@ -12,6 +12,9 @@ import { loadWorkspaceState, saveWorkspaceWithLock, snapshotStrategy, RequestOwn
 import { scannerBacktestOptions } from './components/scanner/scannerRequestContext';
 import { requestBacktest } from './client/api';
 import type { RunRequestOptions } from './client/api';
+import {checkWindow, defaultWindow} from './client/testWindow';
+import {RunShelf} from './components/layout/RunShelf';
+import { SettingsView } from './components/settings/SettingsView';
 import { AppShell, type AppView } from './components/layout/AppShell';
 import { SymbolSearchSelector } from './components/layout/SymbolSearchSelector';
 import { commitStrategyLibrary, getSavedStrategy, readStrategyLibrary } from './client/strategyLibrary';
@@ -20,7 +23,6 @@ import { StrategyBuilder } from './components/strategy/StrategyBuilder';
 import { ResultsDashboard } from './components/results/ResultsDashboard';
 import { MarketScannerView } from './components/scanner/MarketScannerView';
 import { StrategyLibraryView } from './components/library/StrategyLibraryView';
-import { SettingsView } from './components/settings/SettingsView';
 
 
 type RunSource = 'Builder' | 'Scanner' | 'Rerun' | 'Chat';
@@ -76,6 +78,9 @@ export default function App() {
   const [runDraftSignature, setRunDraftSignature] = useState<string | null>(null);
   const [previousStrategy, setPreviousStrategy] = useState<StrategyAST | null>(null);
   const compactOrPending = useRef(false);
+  const [testWindow,setTestWindow] = useState(defaultWindow);
+  const [shelfSelection,setShelfSelection] = useState(0);
+  const [shelf,setShelf] = useState<BacktestResponse[]>([]);
   const [recent,setRecent] = useState<BacktestResponse[]>([]);
   const [resultTab,setResultTab] = useState<'overview'|'compare'|'robustness'|'costs'|'trades'>('overview');
   const [comparisonResults, setComparisonResults] = useState<BacktestResponse[]>([]);
@@ -134,6 +139,7 @@ export default function App() {
         throw new Error('The result did not match the requested stock and cutoff. Check the instrument and try again.');
       }
       compactOrPending.current = false;
+      setShelf(previous => consolidateComparisonRuns(result,previous).slice(0,8));
       setRecent(previous => consolidateComparisonRuns(result,previous).slice(0,2));
       setAnalyticsView(undefined);
       setResultTab('overview');
@@ -152,7 +158,9 @@ export default function App() {
       setRunError('Select an available instrument, or retry loading the list.');
       return;
     }
-    try { await runSnapshot(strategy); } catch { /* Reported above the workspace. */ }
+    const bounds=checkWindow(testWindow,dataMode==='demo');
+    if(!bounds.ok){ setRunError(bounds.error); return; }
+    try { await runSnapshot(strategy,'Builder',bounds.options); } catch { /* Reported above the workspace. */ }
   };
   const rerun = async () => {
     if (!backtestResult) return handleRunBacktest();
@@ -333,6 +341,19 @@ export default function App() {
 
   return (
     <AppShell activeView={activeTab} dataMode={dataMode} onNavigate={navigate} footer={footer}
+      recent={<RunShelf runs={shelf} active={backtestResult} loading={isLoading} onOpen={(row,compare)=>{
+        if (isLoading) return;
+        setPausedDraft(undefined);
+        setShelfSelection(n=>n+1);
+        if (compare && backtestResult && compareCompatibility(backtestResult,row).compatible) {
+          setComparisonResults(consolidateComparisonRuns(backtestResult,[row,...comparisonResults]));
+          setResultTab('compare');
+          selectRun(backtestResult);
+        } else {
+          setResultTab('overview');
+          selectRun(row);
+        }
+      }}/>}
       onNewChat={() => { setMatrixRequest(undefined); setNewChat(n => n + 1); setActiveTab('chat'); setRunError(''); }}>
       {instrumentStatus === 'unavailable' && <div role="alert" className="instrument-warning">
         <span>Instrument list unavailable. You can still edit your strategy. No substitute was selected.</span>
@@ -343,29 +364,18 @@ export default function App() {
       {failed?.source === 'Builder' && activeTab === 'builder' && (
         <div role="alert" className="px-4 py-2 text-sm text-red-300">Backtest failed for {symbols.find(s => s.id === failed.snapshot.universe.symbolId)?.ticker ?? 'instrument ' + failed.snapshot.universe.symbolId}. {failed.message}{backtestResult && ' Analytics still shows the previous completed run.'}</div>
       )}
-      <div hidden={activeTab !== 'chat'} style={activeTab === 'chat' ? undefined : {display:'none'}}
-        className="flex min-h-0 flex-1 flex-col">
-        <AiCopilotDock
-          scannerScope={scannerScope} onOpenScanner={openScanner} scannerRow={scannerRow} onResetScanner={resetScanner}
-          onComparisonDraft={runId=>{
-            if (compactOrPending.current || failed || isLoading || !backtestResult) return;
-            const source=resolveVisitorComparison({baselineRunId:backtestResult.backtestId,requestId:++viewSerial.current,selection:{operation:'inspect',runId}},backtestResult,comparisonResults);
-            if (source.ok && source.target && source.target.symbol.id===source.target.strategy.universe.symbolId) return source.target;
-          }}
-          onVisitorAction={onVisitorAction} recentRuns={recent} onCompactBacktest={() => {compactOrPending.current=true;}}
-          variant="full" strategy={strategy} symbols={symbols} dataMode={dataMode} newConversationSignal={newChat}
-          onApplyVariation={input => { changeStrategy(snapshotStrategy(input)); return true; }}
-          onResearchBacktest={(input, asOf) => runSnapshot(input, 'Chat', asOf ? scannerBacktestOptions(asOf) : {})}
-          onOpenDetails={selectRun} onSaveStrategy={saveToLibrary} onCancelResearch={() => {
-            invalidateRun();
-            // A discarded chat review cannot be resumed from Analytics.
-            setFailed(previous => previous?.source === 'Chat' ? null : previous);
-          }}
-        />
-      </div>
       {activeTab === 'builder' && (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <StrategyBuilder strategy={strategy} onChange={changeStrategy} onRunBacktest={handleRunBacktest}
+          <StrategyBuilder testWindow={testWindow} onWindow={setTestWindow} saveCopy={saveToLibrary}
+            onOpenLibrary={() => {
+              navigate('library');
+              requestAnimationFrame(() => {
+                const field = document.getElementById('template-filter');
+                field?.focus({ preventScroll: true });
+                field?.closest('section')?.scrollIntoView({ block: 'start' });
+              });
+            }} ticker={symbols.find(s=>s.id===currentSymbolId)?.ticker}
+            strategy={strategy} onChange={changeStrategy} onRunBacktest={handleRunBacktest}
             canRun={canRun} isLoading={isLoading} dataMode={dataMode}
             instrument={<SymbolSearchSelector symbols={symbols} currentSymbolId={currentSymbolId}
               showReferencePrices={dataMode === 'demo'} onSymbolChange={handleSymbolChange} />} />
@@ -395,7 +405,14 @@ export default function App() {
               )}
             </div>
           )}
-          {(backtestResult || (!failed && !isLoading)) && <ResultsDashboard
+          {(backtestResult || (!failed && !isLoading)) && <ResultsDashboard key={shelfSelection} draftName={strategy.name} draftTicker={symbols.find(s => s.id === currentSymbolId)?.ticker} onOpenBuilder={() => {
+              navigate('builder');
+              if(backtestResult) requestAnimationFrame(()=>{
+                const entry=document.querySelector<HTMLElement>('.draft-controls[data-step="entry"]');
+                entry?.focus({preventScroll:true});
+                entry?.scrollIntoView({block:'start'});
+              });
+            }}
             comparisonRequest={matrixRequest} comparisonDisplay={matrixDisplay} onComparisonDisplay={setMatrixDisplay}
             visitorSelection={analyticsView} initialTab={resultTab} canRun={canRun} result={backtestResult} comparisonResults={comparisonResults}
             onReRun={rerun} onApplyStrategy={handleLoadStrategy} onUpdateComparisonList={setComparisonResults}
@@ -424,10 +441,30 @@ export default function App() {
         </div>
       )}
       {activeTab === 'settings' && (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto studio-settings">
           <SettingsView />
         </div>
       )}
+      <div hidden={activeTab !== 'chat'} style={activeTab === 'chat' ? undefined : {display:'none'}}
+        className="flex min-h-0 flex-1 flex-col">
+        <AiCopilotDock
+          scannerScope={scannerScope} onOpenScanner={openScanner} scannerRow={scannerRow} onResetScanner={resetScanner}
+          onComparisonDraft={runId=>{
+            if (compactOrPending.current || failed || isLoading || !backtestResult) return;
+            const source=resolveVisitorComparison({baselineRunId:backtestResult.backtestId,requestId:++viewSerial.current,selection:{operation:'inspect',runId}},backtestResult,comparisonResults);
+            if (source.ok && source.target && source.target.symbol.id===source.target.strategy.universe.symbolId) return source.target;
+          }}
+          onVisitorAction={onVisitorAction} recentRuns={recent} onCompactBacktest={() => {compactOrPending.current=true;}}
+          variant="full" strategy={strategy} symbols={symbols} dataMode={dataMode} newConversationSignal={newChat}
+          onApplyVariation={input => { changeStrategy(snapshotStrategy(input)); return true; }}
+          onResearchBacktest={(input, asOf) => runSnapshot(input, 'Chat', asOf ? scannerBacktestOptions(asOf) : {})}
+          onOpenDetails={selectRun} onSaveStrategy={saveToLibrary} onCancelResearch={() => {
+            invalidateRun();
+            // A discarded chat review cannot be resumed from Analytics.
+            setFailed(previous => previous?.source === 'Chat' ? null : previous);
+          }}
+        />
+      </div>
     </AppShell>
   );
 }

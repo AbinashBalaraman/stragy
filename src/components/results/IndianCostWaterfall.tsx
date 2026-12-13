@@ -3,6 +3,9 @@ import { IndianCostBreakdown, CostModelConfig } from '../../shared/strategy/type
 import { Receipt } from 'lucide-react';
 import { FinanceTooltip } from '../common/Tooltip';
 
+const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
+const amount = (value: number) => inr.format(Math.abs(value) < .005 ? 0 : value);
+
 interface IndianCostWaterfallProps {
   costs?: IndianCostBreakdown;
   config?: CostModelConfig;
@@ -25,17 +28,12 @@ export const IndianCostWaterfall: React.FC<IndianCostWaterfallProps> = ({
   initialDetailsShown = false
 }) => {
   const [detailsShown, setDetailsShown] = useState(initialDetailsShown);
-  const effectiveCosts: IndianCostBreakdown = costs || costBreakdown || {
-    stt: 0,
-    gst: 0,
-    exchangeTxnCharges: 0,
-    sebiCharges: 0,
-    stampDuty: 0,
-    brokerage: 0,
-    slippage: 0,
-    totalCharges: 0,
-    turnover: 0
-  };
+  const effectiveCosts = costs ?? costBreakdown;
+  if (!effectiveCosts) return <p role="status">Fee details are unavailable for this run.</p>;
+  // Compare the same fills. A rerun without fees could change position sizes.
+  // Slippage is already in the execution prices, not another cash debit.
+  const hasNet = typeof netPnl === 'number' && Number.isFinite(netPnl);
+  const beforeFees = hasNet ? netPnl + effectiveCosts.totalCharges : grossPnl;
 
   const effectiveTradeType = config?.tradeType || tradeType || 'DELIVERY';
   const brokerageFlat = config?.brokerageFlat;
@@ -87,27 +85,28 @@ export const IndianCostWaterfall: React.FC<IndianCostWaterfallProps> = ({
   ];
 
   return (
-    <div className="p-4 sm:p-6 bg-[#161619] border border-[rgba(236,236,237,0.08)] rounded-2xl space-y-4">
+    <div className="run-costs p-4 sm:p-6 bg-[#161619] border border-[rgba(236,236,237,0.08)] rounded-2xl space-y-4">
       <div className="flex items-center justify-between border-b border-[rgba(236,236,237,0.08)] pb-3.5">
         <div className="flex items-center gap-2.5">
           <Receipt className="w-5 h-5 text-[#00ffa3]" />
           <div>
             <h3 className="font-syne font-bold text-sm text-[#ececed]">Illustrative Fee Breakdown (Unverified)</h3>
             <p className="text-[11px] text-[rgba(236,236,237,0.5)]">
-              Total Turnover: ₹{effectiveCosts.turnover.toLocaleString('en-IN')} • Mode: {effectiveTradeType}
+              Turnover: {amount(effectiveCosts.turnover)} · {effectiveTradeType}
+              {tradesCount !== undefined && ' · ' + tradesCount + ' closed trades'}
             </p>
           </div>
         </div>
 
-        <div className="text-right">
-          <span className="text-xs text-[rgba(236,236,237,0.5)] block">Cash-Debited Fees</span>
-          <span className="text-sm font-extrabold font-mono text-amber-400">
-            -₹{effectiveCosts.totalCharges.toLocaleString('en-IN')}
-          </span>
-        </div>
       </div>
 
-      <p className="text-xs text-amber-300">Rates are not certified. DP and broker-specific charges are excluded. Gross P&amp;L already includes slippage; net P&amp;L subtracts cash-debited fees only.</p>
+      <dl className="run-fee-impact" aria-label="Effect of cash fees">
+        <div><dt>P&amp;L before cash fees</dt><dd>{beforeFees != null ? amount(beforeFees) : 'N/A'}</dd></div>
+        <div><dt>Cash-Debited Fees</dt><dd>{amount(-effectiveCosts.totalCharges)}</dd></div>
+        <div><dt>Net P&amp;L</dt><dd>{hasNet ? amount(netPnl) : 'N/A'}</dd></div>
+      </dl>
+      <p className="text-xs text-neutral-400">Same fills throughout. Slippage is already in the execution prices. Displayed amounts are rounded to two decimals.</p>
+      <p className="text-xs text-amber-300">Rates are not certified. DP and broker-specific charges are excluded.</p>
       <button type="button" aria-expanded={detailsShown}
         className="text-xs underline text-[#a8c7fa]"
         onClick={() => setDetailsShown(shown => !shown)}>{detailsShown ? 'Hide' : 'Show'} fee explanations</button>
@@ -115,14 +114,14 @@ export const IndianCostWaterfall: React.FC<IndianCostWaterfallProps> = ({
         {items.map((item, idx) => (
           <div key={idx} className="p-3 bg-[#141417] border border-[rgba(236,236,237,0.08)] rounded-xl space-y-1">
             <div className="flex items-center justify-between text-xs text-neutral-400">
-              <span className="font-medium truncate flex items-center gap-1">
+              <span className="font-medium flex items-center gap-1">
                 {item.name}
                 <FinanceTooltip content={item.tooltip} />
               </span>
             </div>
             <div className="flex items-baseline justify-between">
               <span className="font-mono text-sm font-bold text-[#ececed]">
-                ₹{item.amount.toLocaleString('en-IN')}
+                {amount(item.amount)}
               </span>
               <span className="text-[10px] text-neutral-500 font-mono">{item.rate}</span>
             </div>

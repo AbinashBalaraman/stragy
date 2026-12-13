@@ -1,16 +1,18 @@
+import {agreedFamily,type FamilyEvidence} from '../../shared/patternFamily';
 import {ChartConditionSchema,evaluateChartCondition,type ChartCondition} from '../../shared/chartConditions';
 import { lastCompletedDemoDay, chartIntervals, chartWindows, completeDemoCloses, type ChartInterval } from '../../shared/chartIntervals';
 import { compare, finalTrace, minmax, resample, round, MIN_USER_RANGE, MIN_RELATIVE_CLOSE_RANGE } from '../../shared/chartScore';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { filterSymbolsByUniverse, UNIVERSE_OPTIONS, type MarketUniverseType } from '../../shared/data/symbols';
+import { UNIVERSE_OPTIONS } from '../../shared/data/symbols';
+import { CHART_50, chartMembers, type ChartBasket } from '../../shared/chartBaskets';
 import { getMarketSeries, MarketDataError } from '../data/marketSeries';
 
 const DEMO_SOURCE = 'DETERMINISTIC_DEMO_V1';
 const SCORE_METHOD = 'generated-close-shape-v1';
 const MAX_SYMBOLS = 200;
 const MAX_MATCHES = 8;
-const UNIVERSES = UNIVERSE_OPTIONS.map(u=>u.id) as [MarketUniverseType,...MarketUniverseType[]];
+const UNIVERSES: [ChartBasket,...ChartBasket[]] = [CHART_50,...UNIVERSE_OPTIONS.map(u=>u.id)];
 
 export const ChartSimilarityInput = z.strictObject({
   trace:z.array(z.number().finite().min(0).max(1)).min(16).max(128),
@@ -18,10 +20,11 @@ export const ChartSimilarityInput = z.strictObject({
   interval:z.enum(chartIntervals).default('1D'),
   window:z.union([z.literal(20),z.literal(40),z.literal(60),z.literal(120)]).default(60),
   asOf:z.iso.date().optional(),
+  sameFamily:z.literal(true).optional(),
   condition:ChartConditionSchema.optional(),
   minScore:z.number().int().min(0).max(100).optional(),
   limit:z.number().int().min(1).max(MAX_MATCHES).default(MAX_MATCHES),
-}).refine(r=>Boolean(r.condition)===(r.minScore!==undefined),{message:'Confirm both the rule and shape minimum.'})
+}).refine(r=>!r.sameFamily||!r.condition).refine(r=>Boolean(r.condition)===(r.minScore!==undefined),{message:'Confirm both the rule and shape minimum.'})
   .refine(r => chartWindows(r.interval).includes(r.window), {message:'Choose a supported window for the interval.'});
 export type ChartSimilarityRequest = z.input<typeof ChartSimilarityInput>;
 
@@ -60,10 +63,11 @@ export interface ChartSimilarityResult {
   mode:'demo';
   source:typeof DEMO_SOURCE;
   method:typeof SCORE_METHOD;
-  universe:MarketUniverseType;
+  universe:ChartBasket;
   interval:ChartInterval;
   window:20|40|60|120;
   requestedAsOf?:string;
+  family?:FamilyEvidence;
   condition?:ChartCondition;
   minScore?:number;
   earliestThrough?:string;
@@ -99,13 +103,17 @@ export function scanGeneratedChartSimilarity(raw:unknown):ChartSimilarityResult 
   // Keep indices out of equity scopes. Explicit index-only selection compares
   // benchmarks, not stocks. Stable instrument-ID order makes coverage exact
   // and reproducible when the requested universe exceeds the budget.
-  const all=filterSymbolsByUniverse(request.universe).filter(s=>request.universe==='POPULAR_INDICES'||!s.ticker.startsWith('^'));
+  const all=chartMembers(request.universe);
+  if(request.universe===CHART_50 && all.length!==50)
+    throw new ChartSimilarityError('INVALID_CHART_TRACE','The fixed 50-stock demo basket could not be verified. No other stocks were used.');
   const symbols=[...new Map(all.map(s=>[s.id,s])).values()].sort((a,b)=>a.id-b.id);
   const picked=symbols.slice(0,MAX_SYMBOLS);
   const counters={insufficientHistory:0,flatGeneratedSeries:0,invalidFixture:0};
   const matches:ChartSimilarityMatch[]=[];
   let conditionMiss=0,belowScore=0,evaluated=0;
   const {condition,minScore}=request;
+  const family=request.sameFamily?agreedFamily(query):undefined;
+  if(request.sameFamily&&!family)throw new ChartSimilarityError('INVALID_CHART_TRACE','The model and outline do not agree on one pattern.');
   let earliestThrough:string|undefined,latestThrough:string|undefined,stale=0;
   for (const symbol of picked) {
     try {
@@ -143,6 +151,7 @@ export function scanGeneratedChartSimilarity(raw:unknown):ChartSimilarityResult 
       if(!earliestThrough||through<earliestThrough)earliestThrough=through;
       if(!latestThrough||through>latestThrough)latestThrough=through;
       if(!condition&&request.asOf && through<request.asOf)stale++;
+      if(family&&agreedFamily(candidate)!==family)continue;
       if(rule?.status==='miss'){conditionMiss++;continue;}
       if(minScore!==undefined&&round(score.score,1)<minScore){belowScore++;continue;}
       matches.push({
@@ -166,6 +175,7 @@ export function scanGeneratedChartSimilarity(raw:unknown):ChartSimilarityResult 
     'Score is descriptive similarity (50% normalized fit, 30% positive level correlation, 20% positive signed slope alignment); not a probability or prediction.',
     'Price level and scale are discarded; rankings are not investment signals.',
   ];
+  if(request.universe===CHART_50)warnings.push('Fixed 50-stock demo cohort. Not current or historical index membership. The roster reference postdates the generated prices.');
   if(request.interval!=='1D')warnings.push('Only the last weekday close in each complete '+(request.interval==='1W'?'Monday–Friday week':'calendar month')+' is compared. Partial periods are omitted. These are generated weekday samples, not an exchange calendar.');
   if(skippedBudget)warnings.push('Only the first 200 eligible bundled instruments in ID order were evaluated or checked. This is not a whole-universe ranking.');
   if(stale)warnings.push('Some compared series ended before the requested cutoff, including non-session dates.');
@@ -175,6 +185,7 @@ export function scanGeneratedChartSimilarity(raw:unknown):ChartSimilarityResult 
   matches.sort((a,b)=>b.score-a.score||b.shapeCorrelation-a.shapeCorrelation||a.symbolId-b.symbolId);
   return {
     ...(condition?{condition,minScore}:{}),
+    ...(family?{family:{name:family,matching:matches.length,excluded:evaluated-matches.length}}:{}),
     status:!evaluated?'unavailable':skippedBudget||unavailable?'partial':'complete',
     mode:'demo',source:DEMO_SOURCE,method:SCORE_METHOD,universe:request.universe,window:request.window,interval:request.interval,
     ...(request.asOf?{requestedAsOf:request.asOf}:{}),earliestThrough,latestThrough,

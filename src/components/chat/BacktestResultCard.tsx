@@ -4,6 +4,7 @@ import { formatCurrency, formatNumber } from '../../client/format';
 import { summarizeRunData } from './runSummary';
 
 interface Props {
+  articleRef?: React.Ref<HTMLElement>;
   result: BacktestResponse;
   journalEnabled?: boolean;
   onOpenDetails?: () => void;
@@ -25,7 +26,7 @@ const metricCurrency = (value: number | null | undefined) =>
 
 
 /** Headline backtest output derived only from the validated BacktestResponse. */
-export const BacktestResultCard: React.FC<Props> = ({ result, journalEnabled, onOpenDetails, onSaveStrategy }) => {
+export const BacktestResultCard: React.FC<Props> = ({ articleRef, result, journalEnabled, onOpenDetails, onSaveStrategy }) => {
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [saveError, setSaveError] = useState('');
   const save = async () => {
@@ -47,7 +48,7 @@ export const BacktestResultCard: React.FC<Props> = ({ result, journalEnabled, on
   const unknown = data.mode === 'unknown';
 
   return (
-    <article aria-label="Backtest result" className="rounded-2xl border border-white/10 bg-[#171719] p-4 sm:p-5 space-y-4">
+    <article ref={articleRef} aria-label="Backtest result" className="rounded-2xl border border-white/10 bg-[#171719] p-4 sm:p-5 space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-[11px] uppercase tracking-wide text-neutral-500">Latest backtest</p>

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowUpRight, BookMarked, ChartNoAxesCombined, Check, CloudOff, Database,
-  FlaskConical, Menu, MessagesSquare, PanelLeft, Plus, ScanLine, Settings, SlidersHorizontal, X,
+  BookMarked, ChartNoAxesCombined, ShieldCheck, CloudOff, Database,
+  FlaskConical, Menu, MessagesSquare, Plus, ScanLine, Settings, SlidersHorizontal, X,
 } from 'lucide-react';
 
 export type AppView = 'chat' | 'builder' | 'results' | 'scanner' | 'library' | 'settings';
@@ -13,6 +13,7 @@ interface Props {
   dataMode: 'real' | 'demo' | 'unknown';
   children: React.ReactNode;
   footer?: React.ReactNode;
+  recent?: React.ReactNode;
 }
 
 const destinations = [
@@ -33,25 +34,27 @@ const sources = {
 function Wordmark() {
   return <span className="desk-brand">
     <svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-      <path fill="currentColor" d="M3 12.1 16.5 4h15L18 12.1zM3 24 16.5 16h15L18 24z" />
-      <path fill="currentColor" d="M3 12.1h15L31.5 20h-15zM3 24h15l13.5 8h-15z" opacity=".52" />
+      <rect x="1" y="1" width="34" height="34" rx="10" fill="#ff6a3a"/>
+      <path d="M26.5 9.5H14a5 5 0 0 0 0 10h8a3.5 3.5 0 0 1 0 7H9.5" stroke="white" strokeWidth="4" strokeLinecap="round"/>
+      <path d="M18 5.5v24" stroke="white" strokeWidth="1.6" strokeLinecap="round"/>
     </svg>
     Stragy
   </span>;
 }
 
 type NavigationProps = Pick<Props, 'activeView' | 'onNavigate' | 'onNewChat'>;
+const shortNames:Record<AppView,string> = {builder:'Builder',scanner:'Scanner',results:'Analytics',library:'Saved',chat:'Conversation',settings:'Settings'};
+const order = [destinations[2],destinations[1],destinations[3],destinations[4],destinations[0],destinations[5]];
 
-function Navigation({ activeView, onNavigate, onNewChat }: NavigationProps) {
-  return <nav aria-label="Primary" className="desk-navigation">
-    <button type="button" className="desk-new" onClick={onNewChat}>
+function Navigation({ activeView, onNavigate, onNewChat, mobile }: NavigationProps & { mobile?:boolean }) {
+  return <nav aria-label="Primary" className="studio-nav">
+    {mobile && <button type="button" className="desk-new" onClick={onNewChat}>
       <Plus size={18} aria-hidden="true" /> New chat
-    </button>
-    <span className="desk-overline">Workspace</span>
-    {destinations.map(({ view, name, icon: Icon }) =>
-      <button key={view} type="button" onClick={() => onNavigate(view)}
-        aria-current={activeView === view ? 'page' : undefined} className="desk-link">
-        <Icon size={18} aria-hidden="true" /> {name}
+    </button>}
+    {(mobile?destinations:order).map(({ view, name, icon: Icon }) =>
+      <button key={view} type="button" onClick={() => onNavigate(view)} aria-label={name} title={view==='settings'?name:undefined}
+        aria-current={activeView === view ? 'page' : undefined} data-page={view}>
+        <Icon size={17} aria-hidden="true" /> {mobile?name:shortNames[view]}
       </button>
     )}
   </nav>;
@@ -59,21 +62,19 @@ function Navigation({ activeView, onNavigate, onNewChat }: NavigationProps) {
 
 function Source({ mode }: { mode: Props['dataMode'] }) {
   const { icon: Icon, label, short } = sources[mode];
-  return <span className="desk-source" data-mode={mode} aria-label={label}>
+  return <span className="desk-source" data-mode={mode} title={label}>
     <Icon size={14} aria-hidden="true" />
     <span className="desk-wide">{label}</span>
     <span className="desk-small">{short}</span>
   </span>;
 }
 
-export function AppShell({ activeView, onNavigate, onNewChat, dataMode, children, footer }: Props) {
+export function AppShell({ activeView, onNavigate, onNewChat, dataMode, children, footer, recent }: Props) {
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
   const drawerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const pendingFocus = useRef(false);
-  const active = destinations.find(item => item.view === activeView)!;
   const closeDrawer = () => setDrawerOpen(false);
   const navigate = (view: AppView) => {
     onNavigate(view);
@@ -154,56 +155,43 @@ export function AppShell({ activeView, onNavigate, onNewChat, dataMode, children
     };
   }, [drawerOpen]);
 
-  const nav = <Navigation activeView={activeView} onNavigate={navigate} onNewChat={newChat} />;
-  const status = <div className="desk-status">
-    <div className="desk-status-row">
-      <Source mode={dataMode} />
-      <p>{sources[dataMode].note}</p>
+  const status = <div className="studio-status">
+    <div className="studio-disclosure">
+      <Source mode={dataMode}/><p>{sources[dataMode].note}</p>
     </div>
     {footer && <div className="desk-save">{footer}</div>}
-    <div className="desk-assurance"><Check size={14} aria-hidden="true" /> Research only · no orders</div>
+    <div className="studio-assurance"><ShieldCheck size={15} aria-hidden/> Research only · no orders</div>
   </div>;
 
-  return <div className="stragy-shell" data-view={activeView} data-collapsed={collapsed}>
+  return <div className="stragy-shell" data-view={activeView}>
     <div className="desk-frame" inert={drawerOpen}>
       <a href="#workspace-content" className="desk-skip">Skip to workspace</a>
-      {!collapsed && <aside className="desk-rail" aria-label="Workspace navigation">
-        <button className="desk-home" type="button" aria-label="Stragy" onClick={() => navigate('chat')}><Wordmark /></button>
-        {nav}
-        {status}
-      </aside>}
       <div className="desk-stage">
-        <header className="desk-topbar">
-          <button className="desk-icon desk-small" ref={triggerRef} type="button" aria-label="Open navigation"
-            aria-expanded={drawerOpen} aria-controls="mobile-navigation" onClick={() => setDrawerOpen(true)}>
-            <Menu size={20} aria-hidden="true" />
-          </button>
-          <button type="button" className="desk-icon desk-wide" aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'}
-            aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
-            <PanelLeft size={17} aria-hidden="true" />
-          </button>
-          <div className="desk-location">
-            <span className="desk-wide">Workspace</span>
-            <span className="desk-slash desk-wide" aria-hidden="true">/</span>
-            <span className="desk-wide">{active.name}</span>
-            <span className="desk-small">{activeView === 'chat' ? <Wordmark /> : active.short}</span>
-          </div>
-          <div className="desk-top-actions">
-            <Source mode={dataMode} />
-            <button type="button" className="desk-small desk-icon" aria-label="New chat" onClick={newChat}>
-              <Plus size={19} aria-hidden="true" />
+        <header className="studio-mast">
+          <div className="studio-bar">
+            <button className="studio-menu" ref={triggerRef} type="button" aria-label="Open navigation"
+              aria-expanded={drawerOpen} aria-controls="mobile-navigation" onClick={() => setDrawerOpen(true)}>
+              <Menu size={20} aria-hidden="true" />
             </button>
-            <button type="button" className="desk-wide desk-ask" onClick={ask}
-              aria-keyshortcuts={activeView === 'chat' ? '/' : undefined}>
-              {activeView === 'chat' ? <>Focus prompt <kbd aria-hidden="true">/</kbd></> : <>Ask in chat <ArrowUpRight size={15} aria-hidden="true" /></>}
-            </button>
+            <button className="studio-brand" type="button" aria-label="Stragy" title="Open conversation" onClick={ask}><Wordmark /></button>
+            <Navigation activeView={activeView} onNavigate={navigate} onNewChat={newChat}/>
+            <div className="studio-tools">
+              <Source mode={dataMode}/>
+              {recent}
+              {activeView==='chat'&&<button type="button" className="studio-focus" onClick={ask}
+                aria-keyshortcuts="/" aria-label="Focus prompt" title="Focus prompt (/)"><kbd>/</kbd></button>}
+              {activeView!=='chat' && <button type="button" className="studio-new" aria-label="New chat" title="New chat" onClick={newChat}>
+                <Plus size={18} aria-hidden="true" /><span>New chat</span>
+              </button>}
+            </div>
           </div>
         </header>
         <main id="workspace-content" tabIndex={-1} ref={mainRef} className="desk-content">{children}</main>
+        <footer className="studio-foot">{status}</footer>
         <nav aria-label="Quick navigation" className="desk-mobile-tabs">
-          {destinations.map(({ view, short, icon: Icon }) =>
+          {order.map(({ view, short, icon: Icon }) =>
             <button key={view} type="button" onClick={() => navigate(view)} aria-current={activeView === view ? 'page' : undefined}>
-              <Icon size={18} aria-hidden="true" /> {short}
+              <Icon size={19} aria-hidden="true" /> {short}
             </button>
           )}
         </nav>
@@ -217,7 +205,7 @@ export function AppShell({ activeView, onNavigate, onNewChat, dataMode, children
             <X size={18} aria-hidden="true" />
           </button>
         </div>
-        {nav}
+        <Navigation activeView={activeView} onNavigate={navigate} onNewChat={newChat} mobile/>
         {status}
       </div>
     </div>}

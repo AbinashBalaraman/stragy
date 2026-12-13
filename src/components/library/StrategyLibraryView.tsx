@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { STRATEGY_TEMPLATES } from '../../shared/strategy/templates';
 import { StrategyAST } from '../../shared/strategy/types';
-import { BookOpen, ArrowRight } from 'lucide-react';
+import {
+  ArrowRight, Search, BookOpen, ChartSpline, TrendingUp, Waves, Activity,
+  Orbit, Landmark, CloudOff, FilePlus2, History, Trash2, Folder, RefreshCw,
+} from 'lucide-react';
 import { renderStrategyInPlainLanguage } from '../../shared/strategy/renderPlainLanguage';
 
 import { parseStrategy } from '../../client/workspace';
@@ -13,12 +16,33 @@ export interface StrategyLibraryViewProps {
   currentStrategy?: StrategyAST;
 }
 
-const controlClass = 'rounded-lg border border-neutral-700 px-3 py-2 text-xs text-neutral-200 disabled:opacity-40';
+const controlClass = 'library-control';
 const errorMessage = (error: unknown) => {
   // DOMException can belong to a different realm than Error (including quota/denial).
   if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return error.message;
   return 'Local library operation failed.';
 };
+
+function RulesPreview({value,previous,draft}:{value:StrategyAST; previous?:StrategyAST; draft?:StrategyAST}) {
+  const plain = renderStrategyInPlainLanguage(value);
+  const sections: [string, (s:StrategyAST) => unknown][] = [
+    ['name', s=>s.name], ['description', s=>s.description], ['instrument or timeframe',s=>s.universe],
+    ['indicators',s=>s.indicators], ['entries',s=>s.rules.entry], ['exits',s=>s.rules.exit],
+    ['stop',s=>s.risk.stopLoss], ['target',s=>s.risk.takeProfit], ['trailing stop',s=>s.risk.trailingStop],
+    ['sizing',s=>s.risk.positionSizing], ['drawdown',s=>s.risk.maxDrawdownCutoff],
+    ['execution',s=>s.execution], ['costs',s=>s.costs],
+  ];
+  const changes = (other:StrategyAST) => sections.filter(([,get])=>JSON.stringify(get(value))!==JSON.stringify(get(other))).map(([label])=>label).join(', ');
+  return <details className="library-diff">
+    <summary>Review rules and changes</summary>
+    {previous && <p><strong>Changed since previous revision: </strong>{changes(previous)||'No visible rule changes'}</p>}
+    {draft && <p><strong>Differs from your Builder draft: </strong>{changes(draft)||'No visible rule changes'}</p>}
+    <p><strong>Entry: </strong>{plain.entrySummary.join(' AND ')}</p>
+    <p><strong>Exit: </strong>{plain.exitSummary.join(' AND ')}</p>
+    <p>{plain.riskSummary}</p>
+    <p>{plain.costSummary}</p>
+  </details>;
+}
 
 function MyStrategies({ currentStrategy, onLoadStrategy }: StrategyLibraryViewProps) {
   const [library, setLibrary] = useState<StrategyLibraryState | null>(null);
@@ -28,6 +52,7 @@ function MyStrategies({ currentStrategy, onLoadStrategy }: StrategyLibraryViewPr
   const [busy, setBusy] = useState(false);
   const committing = useRef(false);
   const [name, setName] = useState('');
+  const [search, setSearch] = useState('');
   const [trash, setTrash] = useState(false);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameName, setRenameName] = useState('');
@@ -76,36 +101,52 @@ function MyStrategies({ currentStrategy, onLoadStrategy }: StrategyLibraryViewPr
   };
   const disabled = busy || stale || !library;
   const entries = library?.entries.filter(entry => Boolean(entry.deletedAt) === trash) ?? [];
+  const matching = entries.filter(e=>e.revisions.some(r=>r.strategy.name.toLowerCase().includes(search.trim().toLowerCase())));
   return (
-    <section aria-labelledby="my-strategies-title" className="bg-[#161619]/90 border border-neutral-800 rounded-2xl p-5 space-y-4">
-      <h2 id="my-strategies-title" className="text-lg font-bold text-white">My Strategies</h2>
-      <p className="text-xs text-neutral-400">Saved only in this browser. Save is explicit, not automatic. Up to 50 strategies including trash, 20 immutable revisions each, 200 revisions total and 1 MiB. Nothing is automatically removed.</p>
+    <section aria-labelledby="my-strategies-title" className="library-mine">
+      <div className="library-head">
+        <div>
+          <h2 id="my-strategies-title">My Strategies</h2>
+          <p>Save the current Builder rules as a separate copy. Backtest settings and results stay out of the library.</p>
+        </div>
+        <details className="library-capacity">
+          <summary>Storage · {library?.entries.length ?? 0} of 50</summary>
+          <p>Only in this browser, including trash. Up to 20 immutable revisions each, 200 in total and 1 MiB. Nothing is automatically removed.</p>
+        </details>
+      </div>
       {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
       {notice && <p role="status" className="text-sm text-emerald-300">{notice}</p>}
       {library?.corrupt && <p role="alert" className="text-sm text-amber-300">Stored library is invalid and has not been overwritten. An explicit save starts a fresh library only after preserving the original bytes. Existing recovery backup conflicts will block the save.</p>}
-      <form className="flex flex-wrap gap-2" onSubmit={event => {
+      <form className="library-create" onSubmit={event => {
         event.preventDefault();
+        setTrash(false); setSearch('');
         if (currentStrategy) void commit({ type: 'saveAs', strategy: currentStrategy, name: name.trim() || currentStrategy.name }, 'Strategy saved as a new copy.');
       }}>
         <input aria-label="Save as name" maxLength={80} value={name} onChange={event => setName(event.target.value)} placeholder={currentStrategy?.name ?? 'Open a strategy in the builder first'} className={controlClass + ' bg-neutral-950'} disabled={disabled || !currentStrategy} />
-        <button type="submit" className={controlClass} disabled={disabled || !currentStrategy}>Save current strategy as new</button>
-        <button type="button" onClick={reload} disabled={busy} className={controlClass}>Reload library</button>
+        <button type="submit" className={controlClass} disabled={disabled || !currentStrategy}><FilePlus2 size={16} aria-hidden/> Save current strategy as new</button>
+        <button type="button" onClick={reload} disabled={busy} className={controlClass}><RefreshCw size={15} aria-hidden/> Reload library</button>
       </form>
       {!currentStrategy && <p className="text-xs text-neutral-400">No current builder strategy is available to save.</p>}
-      <div className="flex gap-2">
-        <button type="button" aria-pressed={!trash} onClick={() => setTrash(false)} className={controlClass}>Saved strategies</button>
-        <button type="button" aria-pressed={trash} onClick={() => setTrash(true)} className={controlClass}>Trash ({library?.entries.filter(e => e.deletedAt).length ?? 0})</button>
+      <div className="library-filters">
+        <button type="button" aria-pressed={!trash} onClick={()=>{setTrash(false);setSearch('');}}><Folder size={15} aria-hidden/>Saved strategies</button>
+        <button type="button" aria-pressed={trash} onClick={()=>{setTrash(true);setSearch('');}}><Trash2 size={15} aria-hidden/>Trash ({library?.entries.filter(e=>e.deletedAt).length ?? 0})</button>
+        {(entries.length>0||search)&&<label className="library-search"><Search size={16} aria-hidden/>
+          <input type="search" placeholder="Find a saved revision" aria-label="Search saved strategies" value={search} onChange={e=>setSearch(e.target.value)}/>
+        </label>}
       </div>
-      {library && entries.length === 0 && <p className="text-xs text-neutral-400">{trash ? 'Trash is empty.' : 'No saved strategies yet.'}</p>}
-      {entries.map(entry => {
+      {library && matching.length===0 && <p className="library-empty">{search?'No revisions match your search.':trash?'Trash is empty.':'No saved strategies yet.'}</p>}
+      {matching.map(entry => {
         const latest = entry.revisions[entry.revisions.length - 1];
         const selected = revisions[entry.id] ?? latest.revision;
-        return <article key={entry.id} aria-label={latest.strategy.name} className="rounded-xl border border-neutral-800 p-3 space-y-2">
-          <h3 className="text-sm font-semibold text-white">{latest.strategy.name}</h3>
+        const position = entry.revisions.findIndex(s=>s.revision===selected);
+        const selectedRevision = entry.revisions[position];
+        return <article key={entry.id} aria-label={latest.strategy.name} className="library-record">
+          <div className="library-record-head"><h3>{latest.strategy.name}</h3><span><History size={15} aria-hidden/> {entry.revisions.length} {entry.revisions.length===1?'revision':'revisions'}</span></div>
           <label className="block text-xs text-neutral-400">Saved revision <select aria-label={'Revision for ' + latest.strategy.name} value={selected} onChange={e => setRevisions(prev => ({ ...prev, [entry.id]: Number(e.target.value) }))} className={controlClass + ' block mt-1 max-w-full bg-neutral-950'}>
             {entry.revisions.map(rev => <option key={rev.revision} value={rev.revision}>r{rev.revision}: {rev.strategy.name} ({rev.savedAt})</option>)}
           </select></label>
-          {renameId === entry.id && <form className="flex gap-2" onSubmit={e => { e.preventDefault(); void commit({ type: 'rename', id: entry.id, name: renameName }, 'Strategy renamed; previous revision retained.'); }}>
+          <RulesPreview value={selectedRevision.strategy} previous={entry.revisions[position-1]?.strategy} draft={currentStrategy}/>
+          {renameId === entry.id && <form className="flex gap-2 flex-wrap" onSubmit={e => { e.preventDefault(); void commit({ type: 'rename', id: entry.id, name: renameName }, 'Strategy renamed; previous revision retained.'); }}>
             <input aria-label="New strategy name" required maxLength={80} value={renameName} onChange={e => setRenameName(e.target.value)} className={controlClass + ' bg-neutral-950'} />
             <button type="submit" disabled={disabled || !renameName.trim()} className={controlClass}>Confirm rename</button>
             <button type="button" onClick={() => setRenameId(null)} className={controlClass}>Cancel rename</button>
@@ -126,98 +167,80 @@ function MyStrategies({ currentStrategy, onLoadStrategy }: StrategyLibraryViewPr
   );
 }
 
+const categories = [
+  'ALL','Trend Following','Mean Reversion','Volatility','Momentum','Breakout','Institutional',
+] as const;
+const icons = {
+  'Trend Following': TrendingUp, 'Mean Reversion': ChartSpline,
+  Momentum: Activity, Volatility: Waves, Breakout: Orbit, Institutional: Landmark,
+};
+
 export const StrategyLibraryView: React.FC<StrategyLibraryViewProps> = ({ onLoadStrategy, currentStrategy }) => {
-  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
-
-  const categories = ['ALL', 'Trend Following', 'Mean Reversion', 'Volatility', 'Momentum', 'Breakout', 'Institutional'];
-
-  const filteredTemplates = STRATEGY_TEMPLATES.filter(
-    t => selectedCategory === 'ALL' || t.category === selectedCategory
-  );
-
-  return (
-    <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-5 pb-20">
-      <MyStrategies onLoadStrategy={onLoadStrategy} currentStrategy={currentStrategy} />
-      {/* Header */}
-      <div className="bg-[#161619]/90 border border-[rgba(236,236,237,0.08)] rounded-2xl p-5 shadow-sm space-y-3">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400">
-            <BookOpen className="w-4 h-4" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-white tracking-tight">Research Strategy Examples ({STRATEGY_TEMPLATES.length} Templates)</h2>
-            <p className="text-xs text-neutral-400">
-              Validated strategy examples with illustrative, unverified cash-fee assumptions. Performance is not pre-certified.
-            </p>
-          </div>
+  const [category,setCategory] = useState<string>('ALL');
+  const [search,setSearch] = useState('');
+  const terms = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const templates = STRATEGY_TEMPLATES.filter(t=>{
+    if(category!=='ALL' && category!==t.category) return false;
+    const text = [t.name,t.category,t.description,t.suitability,...t.strategy.indicators.map(i=>i.type)].join(' ').toLowerCase();
+    return terms.every(term=>text.includes(term));
+  });
+  return <div className="strategy-shelf">
+    <header className="library-head">
+      <h1>Strategy library</h1>
+      <p><CloudOff size={16} aria-hidden/> Saved in this browser</p>
+    </header>
+    <MyStrategies onLoadStrategy={onLoadStrategy} currentStrategy={currentStrategy}/>
+    <section className="library-catalog" aria-labelledby="template-title">
+      <div className="library-head">
+        <div>
+          <h2 id="template-title"><BookOpen size={21} aria-hidden/> Templates <small>{templates.length} of {STRATEGY_TEMPLATES.length}</small></h2>
+          <p>Starting points, not proven results. Check costs and run your own backtest.</p>
         </div>
-
-        {/* Category Filters */}
-        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[rgba(236,236,237,0.08)]/80">
-          {categories.map(cat => (
-            <button
-              key={cat}
-              onClick={() => setSelectedCategory(cat)}
-              className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
-                selectedCategory === cat
-                  ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30'
-                  : 'bg-[#0c0c0e] text-neutral-400 hover:text-white border border-[rgba(236,236,237,0.08)]'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
-        </div>
+        <label className="library-search"><Search size={16} aria-hidden/>
+          <input id="template-filter" aria-label="Search strategy templates" type="search"
+            placeholder="Search templates or indicators" value={search} onChange={e=>setSearch(e.target.value)}/>
+        </label>
       </div>
-
-      {/* Templates Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {filteredTemplates.map(tmpl => {
-          const plainLang = renderStrategyInPlainLanguage(tmpl.strategy);
-
-          return (
-            <div
-              key={tmpl.id}
-              className="p-5 bg-[#161619]/90 border border-[rgba(236,236,237,0.08)] rounded-2xl hover:border-purple-500/50 transition-all flex flex-col justify-between space-y-4 shadow-sm"
-            >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/20">
-                    {tmpl.category}
-                  </span>
-                  <span className="text-[11px] font-mono text-emerald-400 font-semibold">
-                    {tmpl.expectedWinRate}
-                  </span>
-                </div>
-
-                <div>
-                  <h3 className="font-bold text-base text-white">{tmpl.name}</h3>
-                  <p className="text-xs text-neutral-300 mt-1 leading-relaxed">{tmpl.description}</p>
-                </div>
-
-                <div className="p-3 bg-[#0c0c0e]/80 border border-[rgba(236,236,237,0.08)]/80 rounded-xl text-xs space-y-1.5 text-neutral-400">
-                  <div>
-                    <strong className="text-neutral-300">Suitability: </strong>
-                    <span>{tmpl.suitability}</span>
-                  </div>
-                  <div>
-                    <strong className="text-neutral-300">Entry Logic: </strong>
-                    <span className="font-mono text-[11px] text-cyan-300">{plainLang.entrySummary.join(' & ')}</span>
-                  </div>
-                </div>
+      <div className="library-filters" role="group" aria-label="Template category">
+        {categories.map(c=><button type="button" aria-pressed={category===c} key={c} onClick={()=>setCategory(c)}>{c==='ALL'?'All':c}</button>)}
+      </div>
+      {!templates.length && <div className="library-reset"><p>No templates match these filters.</p>
+        <button type="button" onClick={()=>{setCategory('ALL');setSearch('');}}>Clear filters</button></div>}
+      <div className="template-grid">
+        {templates.map(t=>{
+          const plain=renderStrategyInPlainLanguage(t.strategy);
+          const Icon=icons[t.category];
+          return <div className="template-card" key={t.id}>
+            <div>
+              <div className="library-tag"><span><Icon size={15} aria-hidden/>{t.category}</span>
+                <small>{t.strategy.universe.timeframe} · {t.strategy.rules.entry.length} entry {t.strategy.rules.entry.length===1?'rule':'rules'}</small></div>
+              <div><h3>{t.name}</h3><p>{t.description}</p></div>
+              <div className="template-entry">
+                <strong>Entry</strong>
+                <span>{plain.entrySummary.join(' AND ')}</span>
               </div>
-
-              <button
-                onClick={() => onLoadStrategy(parseStrategy(JSON.parse(JSON.stringify(tmpl.strategy))))}
-                className="w-full py-2.5 rounded-xl bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white font-bold text-xs border border-purple-500/30 flex items-center justify-center gap-2 transition-all shadow-sm group"
-              >
-                <span>Load Template into Builder</span>
-                <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-              </button>
+              <details className="library-diff">
+                <summary>Exit, sizing and assumptions</summary>
+                <p><strong>Exit: </strong>{plain.exitSummary.join(' AND ')}</p>
+                <p>{plain.riskSummary}</p>
+                <p><strong>Sizing: </strong>{sizingLabel(t.strategy)}</p>
+                <p>{plain.costSummary}</p>
+                <p>{t.suitability}</p><p>{t.expectedWinRate}</p>
+              </details>
             </div>
-          );
+            <button type="button" onClick={()=>onLoadStrategy(parseStrategy(JSON.parse(JSON.stringify(t.strategy))))}>
+              Load Template into Builder <ArrowRight size={15} aria-hidden/>
+            </button>
+          </div>;
         })}
       </div>
-    </div>
-  );
+    </section>
+  </div>;
 };
+
+function sizingLabel(strategy:StrategyAST) {
+  const sizing=strategy.risk.positionSizing;
+  if(sizing.type==='fixedQty') return sizing.quantity+' whole units';
+  const base=sizing.type==='fixedRisk'?sizing.riskPerTrade:sizing.fraction;
+  return Number(((base??0)*100).toFixed(4))+'% '+(sizing.type==='fixedRisk'?'at risk including fees':'of available cash');
+}

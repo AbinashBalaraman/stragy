@@ -1,3 +1,4 @@
+import { entryCoverage } from './entryCoverage';
 import { z } from 'zod';
 import { StrategySchema } from '../shared/strategy/schema';
 import { renderRuleInPlainLanguage } from '../shared/strategy/renderPlainLanguage';
@@ -24,11 +25,11 @@ const context = z.object({
   assumptions: z.array(z.string().max(1000)).max(20),
   method: z.enum(['rule_parser', 'external_ai', 'local_heuristic']),
 }).strict();
-const conversation = z.object({ version: z.literal(3), messages, context: context.nullable() }).strict();
+export const StoredConversationSchema = z.object({ version: z.literal(3), messages, context: context.nullable() }).strict();
 
 export type ChatMessage = z.infer<typeof messages>[number];
 export type ScreenMemory = z.infer<typeof context>;
-export type Conversation = Pick<z.infer<typeof conversation>, 'messages' | 'context'>;
+export type Conversation = Pick<z.infer<typeof StoredConversationSchema>, 'messages' | 'context'>;
 
 export function readConversation(key: string): Conversation {
   try {
@@ -37,7 +38,7 @@ export function readConversation(key: string): Conversation {
     const data = JSON.parse(raw);
     // Previous releases saved only message arrays. Text is never parsed as consent.
     if (Array.isArray(data)) return { messages: messages.parse(data), context: null };
-    const parsed = conversation.parse(data);
+    const parsed = StoredConversationSchema.parse(data);
     return { messages: parsed.messages, context: parsed.messages.length ? parsed.context : null };
   } catch { return { messages: [], context: null }; }
 }
@@ -45,7 +46,7 @@ export function readConversation(key: string): Conversation {
 export function writeConversation(key: string, value: Conversation): boolean {
   try {
     if (!value.messages.length) { localStorage.removeItem(key); return true; }
-    const next = conversation.parse({ version: 3, messages: value.messages.slice(-40), context: value.context });
+    const next = StoredConversationSchema.parse({ version: 3, messages: value.messages.slice(-40), context: value.context });
     const raw = JSON.stringify(next);
     if (raw.length > LIMIT) return false;
     localStorage.setItem(key, raw);
@@ -84,7 +85,17 @@ export function explainTrades(result: BacktestResponse | null): string {
   const prefix = result.symbol.ticker + ' · ' + result.bars.length + ' daily bars · ' + count + ' closed ' + (count === 1 ? 'trade.' : 'trades.');
   if (count) return prefix + ' Open View details → Trade Log to inspect entry and exit dates.';
   if (result.ledger?.length) return prefix + ' There are fills in the ledger, but no closed round trip. Check open quantity in View details.';
-  return prefix + ' An entry needs every entry condition to pass when evaluated, including any lookback, and an eligible next open. The result alone does not identify which condition prevented a trade.';
+  const statement=prefix+' An entry needs every entry condition to pass when evaluated, including any lookback, and an eligible next open.';
+  if (!result.indicatorsData || !result.strategy?.rules?.entry.length) return statement+' This result lacks the series needed for a rule check.';
+  const {all,rows,decisions}=entryCoverage(result);
+  if (!all.complete) return statement+' None of the '+decisions+' possible decision dates had a full set of inputs. Check indicator warm-up and the selected dates.';
+  let answer=statement+' All rules matched on '+all.matched+' of '+all.complete+' fully observed decision dates.';
+  if (all.complete<decisions) answer+=' Excluded '+(decisions-all.complete)+' dates with incomplete inputs.';
+  const never=rows.find(row=>row.complete>0&&row.matched===0);
+  if (never) answer+=' This condition never matched on its '+never.complete+' observed dates: '+never.label+'.';
+  else if (!all.matched) answer+=' Conditions matched separately, not together on those fully observed dates.';
+  else answer+=' A matching signal does not guarantee a fill. Review sizing, cash and execution constraints.';
+  return answer+' See Entry rule check in Analytics. No new run was started.';
 }
 
 export type ContextQuestion = { kind: 'summary' } | { kind: 'trades' } | { kind: 'switch'; query: string };

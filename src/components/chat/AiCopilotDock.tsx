@@ -15,13 +15,16 @@ import { visitorClose } from '../../client/visitorClose';
 import { scanHandoff, type ScanHandoff } from '../../client/visitorScan';
 import { visitorEdit } from '../../client/visitorEdits';
 import React, { useEffect, useRef, useState } from 'react';
-import { Send, RotateCcw, X, Plus } from 'lucide-react';
+import { ArrowUp, ChevronDown, CornerUpLeft, FileImage, LoaderCircle, Paperclip, Plus, SlidersHorizontal, Trash2, Wrench, X } from 'lucide-react';
+import { AttachmentPreview, useChartAttachment, type SubmittedChart } from './ChartAttachment';
+import { BuilderSnapshot, CommandBrowser, CopyReply, useChatFind } from './ConversationControls';
+import { PinnedResearch } from './PinnedResearch';
 import {
   ARCHIVE_KEY, HISTORY_KEY, contextQuestion, describeScreen, describeStrategy, explainTrades, readConversation, writeConversation,
   type ChatMessage, type Conversation, type ScreenMemory,
 } from '../../client/researchMemory';
 import { ChartMatcher } from './ChartMatcher';
-import { ResearchWelcome, ResearchContext } from './ResearchDesk';
+import { ResearchWelcome, ResearchContext, ResearchMark, ResearchStarters } from './ResearchDesk';
 import type { BacktestResponse, StrategyAST, SymbolMeta } from '../../shared/strategy/types';
 import { snapshotStrategy } from '../../client/workspace';
 import { canonicalStrategySignature, exitRuleCompatibility } from '../../shared/strategy/backtestReview';
@@ -71,6 +74,8 @@ interface Props {
 }
 
 type Proposal = StrategyProposal & { sourceSnapshot: string; validatedCandidate: StrategyAST };
+
+const containsCredential = (text: string) => /\bsk-[a-zA-Z0-9_-]{8,}|\bBearer\s+\S+|\b(?:password|passphrase|api[_ -]?key)\s*[:=]/i.test(text);
 
 const methodLabel = (method: string, provider: { name: string; model: string | null; aiGenerated: boolean }): string => {
   if (method === 'external_ai' && provider.name === 'get_research_context') return 'Read-only context tool · requested by OpenRouter, answered locally';
@@ -130,6 +135,14 @@ export const AiCopilotDock: React.FC<Props> = ({
   const [chartInterval,setChartInterval]=useState<RequestedInterval>();
   const [chartTickers,setChartTickers]=useState<string>();
   const [chartOpen,setChartOpen]=useState(false);
+  const [sentChart, setSentChart] = useState<SubmittedChart>();
+  const [chartBusy, setChartBusy] = useState(false);
+  const chartSerial = useRef(0);
+  const chartStart = useRef<HTMLElement>(null);
+  const [replacedPrompt, setReplacedPrompt] = useState('');
+  const field = useRef<HTMLTextAreaElement>(null);
+  const options = useRef<HTMLDetailsElement>(null);
+  const find = useChatFind(messages);
   const [simulationLab,setSimulationLab]=useState(false);
   const [historyLab,setHistoryLab]=useState(false);
   const [calendarLab,setCalendarLab]=useState(false);
@@ -226,6 +239,8 @@ export const AiCopilotDock: React.FC<Props> = ({
   const endRef = useRef<HTMLDivElement | null>(null);
   const lastReply = useRef<HTMLElement | null>(null);
   const reviewStart = useRef<HTMLDivElement | null>(null);
+  const activeCard = useRef<HTMLElement>(null);
+  const lastCard = useRef<unknown>(undefined);
   const snapshot = JSON.stringify(strategy);
   const full = variant === 'full';
   const demo = dataMode === 'demo';
@@ -239,6 +254,34 @@ export const AiCopilotDock: React.FC<Props> = ({
   const screenDefinition = screenPlan ?? activeMemory;
   const savedScreenOnly = lastContext === 'workspace' && !!activeMemory;
   const busy = loading || scanPending || reviewStatus === 'running';
+  const chartsEnabled = demo || dataMode === 'real';
+  const attachment = useChartAttachment(chartsEnabled && !busy && !chartOpen, dataMode);
+  const inlineChart = sentChart?.mode === dataMode && chartsEnabled ? sentChart : undefined;
+  // A late status response cannot elevate an already-open local file review.
+  const archiveOnly = demo && (!localTools || !!inlineChart?.archiveOnly);
+  const builderTicker = symbols.find(symbol => symbol.id === strategy.universe.symbolId)?.ticker;
+
+  function closeChart() {
+    setChartOpen(false);
+    setSentChart(undefined);
+    setChartBusy(false);
+  }
+  useEffect(() => {
+    if (!chartsEnabled || (sentChart && sentChart.mode !== dataMode)) closeChart();
+  }, [dataMode, chartsEnabled, sentChart]);
+  useEffect(() => {
+    const hide = (event: Event) => {
+      const detail = options.current;
+      if (detail?.open && event.target instanceof Node && !detail.contains(event.target)) detail.open = false;
+    };
+    document.addEventListener('pointerdown', hide);
+    return () => document.removeEventListener('pointerdown', hide);
+  }, []);
+  const insertPrompt = (value: string) => {
+    setReplacedPrompt(prompt);
+    setPrompt(value);
+    field.current?.focus();
+  };
 
   useEffect(() => {
     reviewRef.current = review;
@@ -305,6 +348,15 @@ export const AiCopilotDock: React.FC<Props> = ({
   }, [newConversationSignal]);
 
   useEffect(() => {
+    // Land at the heading of a fresh result, not its footnotes. Once it has
+    // been read, keep ordinary follow-ups anchored to the latest reply.
+    const card = validatedResult ?? proposal ?? scanResult ?? screenPlan;
+    const fresh = card && lastCard.current !== card;
+    lastCard.current = card;
+    if (inlineChart) {
+      chartStart.current?.scrollIntoView?.({block:'start'});
+      return;
+    }
     if (focusConversation.current || messages.at(-1)?.methodLabel === 'From this workspace · no AI call') {
       lastReply.current?.scrollIntoView?.({ block: 'center' });
       return;
@@ -313,8 +365,16 @@ export const AiCopilotDock: React.FC<Props> = ({
       reviewStart.current.scrollIntoView?.({ block: 'start' });
       return;
     }
+    if (fresh && activeCard.current) {
+      activeCard.current.scrollIntoView?.({ block: 'start' });
+      return;
+    }
+    if (card && lastReply.current) {
+      lastReply.current.scrollIntoView?.({ block: 'center' });
+      return;
+    }
     endRef.current?.scrollIntoView?.({ block: 'end' });
-  }, [messages, review, screenPlan, scanResult, proposal, validatedResult, scanError, error]);
+  }, [messages, review, screenPlan, scanResult, proposal, validatedResult, scanError, error, inlineChart]);
 
   const append = (sender: ChatMessage['sender'], text: string, extras: Pick<ChatMessage, 'methodLabel' | 'warnings'> = {}, focus = false) => {
     focusConversation.current = focus;
@@ -350,7 +410,11 @@ export const AiCopilotDock: React.FC<Props> = ({
     setTrustedDemo(false);
     setToolEvidence('');
     marketRequest.current = null;
-    setChartOpen(false);setChartTickers(undefined);setChartInterval(undefined);chartCorrection.current=false;
+    closeChart();setChartTickers(undefined);setChartInterval(undefined);chartCorrection.current=false;
+    attachment.clear();
+    find.clear();
+    setReplacedPrompt('');
+    if (options.current) options.current.open = false;
     completedCutoff.current = undefined;
     autoRun.current = null;
     marketRead.current = undefined;
@@ -521,6 +585,10 @@ export const AiCopilotDock: React.FC<Props> = ({
     const target=symbols.find(row=>row.id===scannerRow.symbolId && row.ticker===scannerRow.ticker);
     const date=scannerRow.asOf;
     setScannerReview(undefined);
+    if (chartOpen) {
+      append('assistant','Close the chart before selecting a scanner result. Nothing was run.',{},true);
+      return;
+    }
     if (!target || !/^\d{4}-\d{2}-\d{2}$/.test(date) || busy) {
       append('assistant','This scanner row is no longer current. Return to its dated results and choose it again.',{},true);
       return;
@@ -721,7 +789,7 @@ export const AiCopilotDock: React.FC<Props> = ({
   const submitText = async (raw: string) => {
     const text = raw.trim();
     if (!text || loading || reviewStatus === 'running' || pendingApply.current || (marketRequest.current && !marketRequest.current.signal.aborted)) return;
-    if (/\bsk-[a-zA-Z0-9_-]{8,}|\bBearer\s+\S+|\b(?:password|passphrase|api[_ -]?key)\s*[:=]/i.test(text)) {
+    if (containsCredential(text)) {
       setError('Remove credentials before asking a research question.');
       return;
     }
@@ -730,6 +798,16 @@ export const AiCopilotDock: React.FC<Props> = ({
     const correcting=chartCorrection.current;chartCorrection.current=false;
     const journal=journalRequest(text);
     const inBrowser={methodLabel:'In this browser · no AI call'};
+    if (/^(?:please )?(?:recap (?:my |the |last )?chart(?: (?:results?|review|search|scan|matches))?|what (?:did|was) (?:my |the |last )?chart(?: (?:show|find|scan|setup|pattern))?|how many (?:stocks|rows|symbols) (?:matched|were (?:checked|compared))(?: (?:the|my) chart)?)[?.!]?$/i.test(text)) {
+      // Explicit, labelled recall only. Never parse a transcript as instructions,
+      // attach old files, or pass transcript content to a model or price API.
+      const receipt=[...messages].reverse().find(m=>m.sender==='assistant'&&m.methodLabel==='Chart review · in this browser');
+      append('user',text,{},true);
+      append('assistant',receipt?'Last chart receipt in this chat (not a new scan): '+receipt.text:
+        'There’s no saved chart receipt in this chat. Attach a chart, compare it and return to chat for a summary. No file was opened.',
+        {methodLabel:'Local receipt · not rechecked'},true);
+      return;
+    }
     if(journal){
       setError('');
       if('clarify' in journal)append('assistant',journal.clarify,inBrowser,true);
@@ -745,7 +823,9 @@ export const AiCopilotDock: React.FC<Props> = ({
       setError('');
       if('clarify' in chart){
         chartCorrection.current=!!chart.retryInterval;
-        append('assistant',chart.clarify,inBrowser,true);
+        append('assistant',demo && !localTools
+          ? 'Use “Attach chart” to inspect a pattern or compare your own daily CSV in this browser. Server matching is off here. No image was uploaded or sent.'
+          : chart.clarify,inBrowser,true);
       }else{
         supersedeReview();setScannerReview(undefined);setAwaitingSymbolFor(null);
         setChartTickers(undefined);setChartInterval(chart.interval);setChartOpen(true);
@@ -1083,7 +1163,7 @@ export const AiCopilotDock: React.FC<Props> = ({
     if (compareTickers) {
       const names=compareTickers[1].replace(/[.!]$/,'').replace(/ (?:and|&) /i,', ').toUpperCase().split(',').map(value=>value.trim());
       if (dataMode!=='real' || names.length>3 || names.some(name=>! /^(?:(?:NSE|BSE):)?[A-Z0-9][A-Z0-9&._-]{0,35}$/.test(name))) {
-        append('assistant',demo?'The selected-stock comparison needs observed data. Choose “Attach chart” for the separate generated search.'
+        append('assistant',demo?'The selected-stock comparison needs observed data. Choose “Attach chart” for a separate '+(localTools?'generated search.':'comparison against your own daily CSV.')
           :'Name one to three exact tickers, separated by commas. No data was requested.',local,true);
         return;
       }
@@ -1348,12 +1428,34 @@ export const AiCopilotDock: React.FC<Props> = ({
     }
   };
 
-  const send = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!prompt.trim()) return;
-    const text = prompt;
+  // Image requests never pass through submitText. The raw prompt and file
+  // belong only to this review; no archive, AI turn or journal receives them.
+  const send = () => {
+    if (busy || chartOpen || pendingApply.current || attachment.reading || attachment.problem) return;
+    const text = prompt.trim();
+    if (attachment.preview) {
+      if (!chartsEnabled) return;
+      if (containsCredential(text)) {
+        setError('Remove credentials before asking a research question.');
+        return;
+      }
+      supersedeReview();
+      setError('');
+      setToolEvidence('');
+      setScannerReview(undefined);
+      setAwaitingSymbolFor(null);
+      chartCorrection.current = false;
+      setChartInterval(undefined);
+      setChartTickers(undefined);
+      setSentChart({file:attachment.preview.file, id:++chartSerial.current, prompt:text || undefined, mode:dataMode, archiveOnly});
+      attachment.clear();
+      setChartOpen(true);
+      append('user', 'Attached a chart for local review.');
+    } else if (text) {
+      void submitText(text);
+    } else return;
     setPrompt('');
-    await submitText(text);
+    setReplacedPrompt('');
   };
 
   const onComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1361,10 +1463,7 @@ export const AiCopilotDock: React.FC<Props> = ({
     if (event.key !== 'Enter' || event.shiftKey) return;
     if (native.isComposing || native.keyCode === 229) return;
     event.preventDefault();
-    if (!prompt.trim() || loading || reviewStatus === 'running') return;
-    const text = prompt;
-    setPrompt('');
-    void submitText(text);
+    send();
   };
 
   const apply = async () => {
@@ -1436,7 +1535,39 @@ export const AiCopilotDock: React.FC<Props> = ({
     askForSymbol('draft', 'Which stock should I test the draft “' + proposal.validatedCandidate.name + '” on? Reply with an NSE ticker. Nothing was run.');
   };
 
-  const welcome = !messages.length && !review && !proposal && !screenPlan;
+  const welcome = !messages.length && !review && !proposal && !screenPlan && !inlineChart;
+  const chartPanel = chartOpen && chartsEnabled && (inlineChart || (!sentChart && !archiveOnly)) && (
+              <ChartMatcher archiveOnly={archiveOnly} composerAttachment={inlineChart} onBusyChange={setChartBusy} requestedInterval={chartInterval} calendarLab={demo&&localTools&&simulationLab&&sessionLab&&calendarLab} sessionLab={demo&&localTools&&simulationLab&&sessionLab} eventsLab={simulationLab&&eventsLab} historyLab={simulationLab&&historyLab} simulationLab={demo&&localTools&&simulationLab} onJournal={setJournalChart} strategy={strategy} symbols={symbols} initialTickers={chartTickers} onDraft={(candidate,summary)=>{
+                closeChart();
+                if (proposal && proposal.id !== applied) {
+                  append('assistant','A chart entry would replace your pending draft. Apply or dismiss it first. No changes were made.',{},true);
+                  return;
+                }
+                try {
+                  stageLocalDraft(candidate,summary);
+                  append('assistant','Prepared an editable draft using the two moves you selected. Builder is unchanged.' +
+                    (demo && localTools ? ' To screen it, say “Scan this draft on NIFTY_50”.' : ''),
+                    {methodLabel:'Reviewed visual proxy · in this browser · no AI call'});
+                } catch { append('assistant','This definition did not validate. Builder is unchanged.',{},true); }
+              }} observed={dataMode === 'real' ? recentRuns : undefined} onClose={summary=>{
+                closeChart();
+                if(summary || inlineChart) append('assistant',summary || 'Chart review closed. No chart image was saved.',{methodLabel:'Chart review · in this browser'},true);
+              }} onReview={(id,through)=>{
+                closeChart();
+                const symbol=symbols.find(s=>s.id===id);
+                if(symbol)prepareReview('workspace',symbol,through);
+                else append('assistant','The selected instrument is not listed in Builder. No run was started.',{},true);
+              }}/>
+  );
+  const archivedBanner = archived.messages.length > 0 && (
+    <div className="chat-archive">
+      <span>{archiveFailed ? 'Previous conversation is only in this tab.' : 'A previous conversation is saved in this browser.'}</span>
+      <button type="button" onClick={restorePreviousConversation}>Restore previous conversation ({archived.messages.length})</button>
+      <button type="button" onClick={() => archive({messages: [], context: null})}>Delete previous chat</button>
+    </div>
+  );
+  const toolKey = /^\/market\s+(market_\w+)\b/i.exec(messages.at(-1)?.text ?? '')?.[1];
+  const activeTool = toolKey && Object.hasOwn(examples,toolKey) ? examples[toolKey as keyof typeof examples][0] : undefined;
 
   return (
     <section
@@ -1445,13 +1576,30 @@ export const AiCopilotDock: React.FC<Props> = ({
       className={(full ? 'h-full' : 'h-full border-l border-white/10') + ' research-desk flex min-h-0 flex-col bg-[#111113]'}
       onKeyDown={event => { if (event.key === 'Escape' && onClose) onClose(); }}
     >
-      <div className={(full ? 'max-w-[820px]' : 'max-w-[760px]') + ' mx-auto flex h-full min-h-0 w-full flex-col'}>
+      <div className="chat-shell">
+        <div className="chat-toolbar">
+          <BuilderSnapshot strategy={strategy} ticker={builderTicker} sharing={(shareContext && !savedScreenOnly) || shareTurns}/>
+          <div className="chat-actions">
+            {find.button}
+            <ResearchJournal view={journalView} direction={journalDirection} enabled={demo && localTools} proposal={proposal} scan={scanResult} run={validatedResult} toolEvidence={toolEvidence} symbols={symbols} chart={journalChart} />
+            <PinnedResearch conversation={{messages, context: memory}} onRestore={next => {
+              if (messages.length) archive({messages, context:memory});
+              resetConversation(next);
+            }} busy={busy || chartBusy}/>
+            <button type="button" aria-label="New chat" title="New chat" onClick={clearConversation} className="chat-action chat-new">
+              <Plus size={17} aria-hidden="true"/><span>New chat</span>
+            </button>
+            {!!messages.length && <button type="button" aria-label="Delete this chat" title="Delete this chat" onClick={() => resetConversation()} className="chat-action chat-delete"><Trash2 size={16} aria-hidden="true"/></button>}
+            {onClose && <button type="button" aria-label="Close chat" title="Close chat" onClick={onClose} className="chat-action"><X size={16} aria-hidden="true"/></button>}
+          </div>
+        </div>
+        {find.bar}
         {activeMemory && (
           <ResearchContext savedOnly={savedScreenOnly} title={activeMemory.strategy.name} ticker={activeMemory.focus?.ticker} cutoff={activeMemory.asOf}
             mode={activeMemory.mode} restored={restored} expanded={expanded}
             onInspect={() => setExpanded(value => !value)}
             onForget={forgetContext}
-            onReview={focusedSymbol && !busy && !review ? () => prepareReview('screen', focusedSymbol) : undefined} />
+            onReview={focusedSymbol && !busy && !review && !chartOpen ? () => prepareReview('screen', focusedSymbol) : undefined} />
         )}
         {expanded && activeMemory && (
           <section aria-label="Remembered rules" className="max-h-[30vh] overflow-y-auto border-b border-white/10 px-5 py-3 text-sm">
@@ -1463,48 +1611,48 @@ export const AiCopilotDock: React.FC<Props> = ({
           Saved screen inactive: the data mode is different or not confirmed.
           <button className="ml-2 underline" onClick={forgetContext}>Forget context</button>
         </p>}
-        <div role="log" aria-live="polite" aria-label="Conversation" className="research-thread min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-10">
-          {archived.messages.length > 0 && (
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-neutral-400">
-              <span>{archiveFailed ? 'Previous conversation is only in this tab.' : 'A previous conversation is saved in this browser.'}</span>
-              <button type="button" onClick={() => archive({messages: [], context: null})} className="underline">Delete previous chat</button>
-              <button type="button" onClick={restorePreviousConversation} className="underline decoration-neutral-600 underline-offset-2 hover:text-neutral-200">
-                Restore previous conversation ({archived.messages.length})
-              </button>
-            </div>
-          )}
-
-          {welcome && <ResearchWelcome dataMode={dataMode} onSubmit={text => { setPrompt(''); void submitText(text); }} />}
-
-          <div className="space-y-6">
+        <div className="chat-stage">
+          {welcome && archivedBanner}
+          {welcome && <ResearchWelcome/>}
+          <div role="log" hidden={welcome} aria-live="polite" aria-label="Conversation" className="research-thread">
+            {!welcome && archivedBanner}
+            <div className="chat-messages">
             {messages.map(message => message.sender === 'user' ? (
-              <article key={message.id} className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl rounded-br-md bg-[#24262c] px-4 py-2.5 text-sm leading-6 text-neutral-100 whitespace-pre-wrap break-words">
-                  {message.text}
-                </div>
+              <article key={message.id} className="chat-question">
+                <div>{find.render(message)}</div>
+                {message.text !== 'Attached a chart for local review.' && <button type="button" className="chat-msg-action"
+                  disabled={busy || chartOpen || !!attachment.preview} aria-label="Edit and reuse question" title="Edit and reuse question"
+                  onClick={() => insertPrompt(message.text)}><CornerUpLeft size={15} aria-hidden="true"/></button>}
               </article>
             ) : (
-              <article key={message.id} ref={message === messages.at(-1) ? lastReply : undefined} className="max-w-[92%] space-y-1.5">
-                <p className="text-[11px] uppercase tracking-wide text-neutral-500">Stragy</p>
-                <div className="text-sm leading-7 text-neutral-200 whitespace-pre-wrap break-words">{message.text}</div>
-                {message.methodLabel && <p className="text-[11px] text-neutral-500">{message.methodLabel}</p>}
+              <article key={message.id} ref={message === messages.at(-1) ? lastReply : undefined} className="chat-answer">
+                <h2><ResearchMark/>Stragy <CopyReply text={message.text}/></h2>
+                <div className="chat-prose">{find.render(message)}</div>
+                {message.methodLabel && <p className="chat-method">{message.methodLabel}</p>}
                 {message === messages.at(-1) && toolEvidence && (
-                  <details className="text-xs text-neutral-400">
-                    <summary className="cursor-pointer text-sky-200">View tool data and source</summary>
-                    <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded bg-neutral-900 p-3">{toolEvidence}</pre>
+                  <details className="chat-receipt">
+                    <summary><Wrench size={14} aria-hidden="true"/>View tool data and source <ChevronDown size={14} aria-hidden="true"/></summary>
+                    <pre>{toolEvidence}</pre>
                   </details>
                 )}
                 {message.warnings && message.warnings.length > 0 && (
-                  <details className="text-[11px] text-neutral-500">
-                    <summary className="cursor-pointer">Warnings ({message.warnings.length})</summary>
-                    <ul className="mt-1 list-disc space-y-1 pl-4">{message.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+                  <details className="chat-warnings">
+                    <summary>Warnings ({message.warnings.length})</summary>
+                    <ul>{message.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
                   </details>
                 )}
               </article>
             ))}
 
-            {screenPlan && (
+            {inlineChart && <article ref={chartStart} aria-label="Chart analysis" className="chat-review-inline">
+              <header><FileImage size={18} aria-hidden="true"/><h2>Chart analysis</h2></header>
+              {inlineChart.prompt && <p className="chat-chart-request">{inlineChart.prompt}</p>}
+              {chartPanel}
+            </article>}
+
+            {screenPlan && !inlineChart && (
               <ScreenResultCard
+                articleRef={validatedResult || proposal ? undefined : activeCard}
                 plan={screenPlan}
                 demoMode={demo}
                 result={scanResult}
@@ -1533,8 +1681,8 @@ export const AiCopilotDock: React.FC<Props> = ({
               </div>
             )}
 
-            {proposal && (
-              <article aria-label="Draft proposal" className="rounded-2xl border border-white/10 bg-[#171719] p-4 sm:p-5 space-y-4">
+            {proposal && !inlineChart && (
+              <article ref={validatedResult ? undefined : activeCard} aria-label="Draft proposal" className="rounded-2xl border border-white/10 bg-[#171719] p-4 sm:p-5 space-y-4">
                 <header>
                   <p className="text-[11px] uppercase tracking-wide text-neutral-500">Draft · review before use</p>
                   <h3 className="mt-1 text-lg font-semibold text-neutral-100">{proposal.validatedCandidate.name}</h3>
@@ -1599,61 +1747,27 @@ export const AiCopilotDock: React.FC<Props> = ({
               </article>
             )}
 
-            {validatedResult && <BacktestResultCard key={validatedResult.backtestId} result={validatedResult} journalEnabled={demo && localTools}
+            {validatedResult && !inlineChart && <BacktestResultCard articleRef={activeCard} key={validatedResult.backtestId} result={validatedResult} journalEnabled={demo && localTools}
               onOpenDetails={onOpenDetails ? () => onOpenDetails(validatedResult) : undefined}
               onSaveStrategy={onSaveStrategy} />}
             <div ref={endRef} />
           </div>
         </div>
 
-        <div className="research-composer shrink-0 border-t border-white/8 bg-[#111113] px-4 py-3 sm:px-6 sm:py-4">
-          <div className={(full ? 'max-w-[820px]' : 'max-w-[760px]') + ' mx-auto space-y-2'}>
+        {!inlineChart && chartPanel}
+        {inlineChart && <div className="chat-back">
+          <span role="status">{chartBusy ? 'Working on the chart…' : 'Close the chart to continue chatting.'}</span>
+          <button type="button" onClick={() => chartStart.current?.scrollIntoView({block:'start'})}><ArrowUp size={14}/>Back to chart</button>
+        </div>}
+        <div className="research-composer" hidden={!!inlineChart}>
+          <div className="chat-input-wrap">
             {applyStatus && <p role="status" className="text-xs text-neutral-400">{applyStatus}</p>}
             {clipboardStatus && <p role="status" className="text-xs text-neutral-400">{clipboardStatus}</p>}
             {saveStatus && <p role="status" className="text-xs text-neutral-400">{saveStatus}</p>}
             {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
-            {loading && !scanPending && <p role="status" className="text-xs text-neutral-400">Preparing a response with validated tools…</p>}
+            {loading && !scanPending && <p role="status" className="chat-working"><LoaderCircle size={15} aria-hidden="true" className="chat-spinner"/>{activeTool ? 'Running: ' + activeTool + '…' : 'Preparing a response with validated tools…'}</p>}
             {reviewStatus === 'running' && <p role="status" className="text-xs text-neutral-400">Backtest running on the reviewed assumptions…</p>}
 
-            <ResearchJournal view={journalView} direction={journalDirection} enabled={demo && localTools} proposal={proposal} scan={scanResult} run={validatedResult} toolEvidence={toolEvidence} symbols={symbols} chart={journalChart} />
-            {((demo && localTools) || dataMode === 'real') && <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-neutral-400">
-              <button type="button" disabled={busy} onClick={()=>{supersedeReview();chartCorrection.current=false;setChartInterval(undefined);setChartTickers(undefined);setChartOpen(true);}} className="rounded-lg border border-sky-400/25 bg-sky-200/5 px-2 py-1 text-sky-200">Attach chart</button>
-              {chartOpen&&<ChartMatcher requestedInterval={chartInterval} calendarLab={demo&&localTools&&simulationLab&&sessionLab&&calendarLab} sessionLab={demo&&localTools&&simulationLab&&sessionLab} eventsLab={simulationLab&&eventsLab} historyLab={simulationLab&&historyLab} simulationLab={demo&&localTools&&simulationLab} onJournal={setJournalChart} strategy={strategy} symbols={symbols} initialTickers={chartTickers} onDraft={(candidate,summary)=>{
-                setChartOpen(false);
-                if (proposal && proposal.id !== applied) {
-                  append('assistant','A chart entry would replace your pending draft. Apply or dismiss it first. No changes were made.',{},true);
-                  return;
-                }
-                try {
-                  stageLocalDraft(candidate,summary);
-                  append('assistant','Prepared an editable draft using the two moves you selected. Builder is unchanged.' +
-                    (demo && localTools ? ' To screen it, say “Scan this draft on NIFTY_50”.' : ''),
-                    {methodLabel:'Reviewed visual proxy · in this browser · no AI call'});
-                } catch { append('assistant','This definition did not validate. Builder is unchanged.',{},true); }
-              }} observed={dataMode === 'real' ? recentRuns : undefined} onClose={summary=>{
-                setChartOpen(false);
-                if(summary)append('assistant',summary,{methodLabel:'Local visual similarity · generated data only'},true);
-              }} onReview={(id,through)=>{
-                setChartOpen(false);
-                const symbol=symbols.find(s=>s.id===id);
-                if(symbol)prepareReview('workspace',symbol,through);
-                else append('assistant','The selected instrument is not listed in Builder. No run was started.',{},true);
-              }}/>}
-              <button type="button" disabled={busy} onClick={()=>void submitText('Show chat commands')} className="rounded-lg px-2 py-1 text-neutral-300 underline">Chat commands</button>
-              {dataMode === 'real' ? <span>Loaded runs or 1–3 selected stocks</span> : <>
-              <select aria-label="Research tools" disabled={busy} value="" className="max-w-full rounded border border-white/10 bg-neutral-900 px-2 py-1 text-sky-200"
-                onChange={event => {
-                  const key = event.target.value as keyof typeof examples;
-                  if (Object.hasOwn(examples,key)) {
-                    setPrompt('/market ' + key + ' ' + JSON.stringify(examples[key][1]));
-                    document.getElementById('copilot-prompt')?.focus();
-                  }
-                }}>
-                <option disabled value="">12 research tools</option>
-                {Object.entries(examples).map(([key,[label]]) => <option key={key} value={key}>{label}</option>)}
-              </select>
-              <span>{trustedDemo ? 'Demo runs on · no orders' : 'Edit an example before sending'}</span></>}
-            </div>}
             {scannerReview && <section aria-label="Review scanner request" className="rounded-xl border border-amber-300/30 bg-amber-200/5 p-3 text-xs leading-5 text-neutral-200">
               <strong>{scannerReview.description}</strong>
               <p>{scannerReview.mode==='real'
@@ -1666,26 +1780,50 @@ export const AiCopilotDock: React.FC<Props> = ({
               }}>Load {scannerReview.mode==='real'?'observed':'generated'} scanner</button>
               <button type="button" className="underline" onClick={()=>setScannerReview(undefined)}>Cancel</button>
             </section>}
-            <form onSubmit={send}>
+            <form onSubmit={event => {event.preventDefault(); send();}} {...attachment.dropZone} data-dragging={attachment.dragging}>
               <label htmlFor="copilot-prompt" className="sr-only">Research request</label>
-              <div className="rounded-2xl border border-white/12 bg-[#18181b] px-3 py-2 shadow-lg shadow-black/20 transition focus-within:border-sky-300/50">
-                <textarea
-                  id="copilot-prompt"
-                  rows={2}
-                  maxLength={4000}
-                  value={prompt}
+              <div className="chat-field">
+                {chartsEnabled && attachment.picker}
+                {attachment.dragging && <span className="chat-drop">Drop one chart here · PNG or JPEG</span>}
+                <AttachmentPreview {...attachment}/>
+                <textarea id="copilot-prompt" ref={field} rows={2} maxLength={4000} value={prompt}
+                  onPaste={chartsEnabled ? attachment.onPaste : undefined}
                   onChange={event => {
                     setPrompt(event.target.value);
+                    setReplacedPrompt('');
                     if (scanPending) cancelPendingRequest();
                   }}
                   onKeyDown={onComposerKeyDown}
-                  placeholder="Describe what you want to research…"
-                  className="max-h-40 min-h-[48px] w-full resize-none bg-transparent px-1 py-1.5 text-sm leading-6 text-neutral-100 outline-none placeholder:text-neutral-600"
-                />
-                <div className="flex items-center justify-between gap-2">
-                  <details className="relative text-[11px] text-neutral-500">
-                    <summary onClick={() => { if (!privateAI) void checkPrivateChat(); }} className="cursor-pointer select-none rounded px-1 py-1 hover:text-neutral-300">Request options</summary>
-                    <div className="absolute bottom-full left-0 z-10 mb-2 max-h-[45vh] w-64 overflow-y-auto rounded-xl border border-white/10 bg-[#1d1d20] p-3 shadow-xl">
+                  placeholder={attachment.preview ? 'Describe the setup or choose a market…'
+                    : chartsEnabled ? 'Ask about a strategy or drop a chart here…' : 'Ask about a strategy or describe a setup…'}/>
+                <div className="chat-input-actions">
+                  {chartsEnabled && <button type="button" className="chat-action chat-attach" title="Attach a PNG or JPEG chart, up to 5 MiB" disabled={busy || attachment.reading}
+                    aria-label={attachment.preview ? 'Replace attached chart' : 'Attach chart'} onClick={attachment.choose}>
+                    <Paperclip size={17} aria-hidden="true"/><span>{attachment.preview ? 'Replace' : 'Attach chart'}</span>
+                  </button>}
+                  {!attachment.preview && demo && localTools && <label className="chat-action chat-tools">
+                    <Wrench size={16} aria-hidden="true"/><span>{Object.keys(examples).length} tools</span><ChevronDown size={12} aria-hidden="true"/>
+                    <select aria-label="Research tools" disabled={busy} value="" onChange={event => {
+                      const key = event.target.value as keyof typeof examples;
+                      if (Object.hasOwn(examples,key)) insertPrompt('/market ' + key + ' ' + JSON.stringify(examples[key][1]));
+                    }}>
+                      <option disabled value="">{Object.keys(examples).length} research tools</option>
+                      {Object.entries(examples).map(([key,[label]]) => <option key={key} value={key}>{label}</option>)}
+                    </select>
+                  </label>}
+                  {!attachment.preview && <CommandBrowser disabled={busy} insert={insertPrompt}/>}
+                  <details ref={options} className="chat-options" onKeyDown={event => {
+                    if (event.key === 'Escape' && options.current?.open) {
+                      event.stopPropagation(); options.current.open = false; options.current.querySelector('summary')?.focus();
+                    }
+                  }}>
+                    <summary aria-label="Request options" title="Request options" onClick={() => {if (!privateAI && !options.current?.open) void checkPrivateChat();}}>
+                      <SlidersHorizontal size={17} aria-hidden="true"/><span>Request options</span>
+                    </summary>
+                    <div className="chat-options-panel">
+                      <header><h2>Data &amp; permissions</h2><button type="button" aria-label="Close request options" onClick={() => {
+                        if (options.current) {options.current.open = false; options.current.querySelector('summary')?.focus();}
+                      }}><X size={16}/></button></header>
                       {demo && localTools && <div className="mb-3 space-y-1 text-xs text-neutral-200">
                         <label className="flex gap-2">
                           <input type="checkbox" checked={trustedDemo} disabled={busy} onChange={event => setTrustedDemo(event.target.checked)} />
@@ -1724,44 +1862,40 @@ export const AiCopilotDock: React.FC<Props> = ({
                       <p className="mt-2 text-[11px] text-neutral-400">Local tools can explain your rules, switch stocks and draft explicit risk changes without an AI call.</p>
                     </div>
                   </details>
-                  <div className="flex items-center gap-2">
+                  <div className="chat-send">
                     {busy && (
-                      <button type="button" onClick={reviewStatus === 'running' ? cancelRun : cancelPendingRequest} className="rounded-lg px-2 py-1 text-[11px] text-neutral-400 hover:text-neutral-200">
-                        Cancel research
+                      <button type="button" onClick={reviewStatus === 'running' ? cancelRun : cancelPendingRequest} aria-label="Cancel research">
+                        Cancel
                       </button>
                     )}
-                    <button
-                      type="submit"
-                      disabled={loading || reviewStatus === 'running' || !!pendingApply.current || !prompt.trim()}
-                      className="flex items-center gap-1.5 rounded-xl bg-sky-200 px-3 py-1.5 text-xs font-semibold text-[#101012] hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <Send size={13} />
-                      Send request
+                    <button type="submit" aria-label="Send request" title={attachment.preview ? 'Review chart in this tab' : 'Send request (Enter)'}
+                      disabled={busy || !!pendingApply.current || attachment.reading || !!attachment.problem || (!prompt.trim() && !attachment.preview)}>
+                      <ArrowUp size={21} aria-hidden="true"/>
                     </button>
                   </div>
                 </div>
               </div>
             </form>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-600">
-              <span>Enter to send · Shift+Enter for a new line · no broker orders</span>
-              <button type="button" onClick={clearConversation} className="flex items-center gap-1 hover:text-neutral-400">
-                <RotateCcw size={11} />
-                New chat
-              </button>
-            </div>
+            {replacedPrompt && <div className="chat-extra">Previous text replaced. <button type="button" onClick={() => {
+              setPrompt(replacedPrompt); setReplacedPrompt(''); field.current?.focus();
+            }}>Undo</button></div>}
+            {trustedDemo && <p role="status" className="chat-extra">Immediate demo scans and backtests are enabled.</p>}
             {privateAI && privateAvailable && <p role="status" className="text-xs text-amber-200">
               OpenRouter allowed. Type /context for a read-only tool check. <button type="button" className="underline" onClick={() => togglePrivateAI(false)}>Lock private AI</button>
             </p>}
             {((shareContext && !savedScreenOnly) || shareTurns) && <p role="status" className="text-xs text-amber-200">
               Extra context enabled for configured AI: {[shareContext && !savedScreenOnly && 'screen rules', shareTurns && 'recent exchanges'].filter(Boolean).join(' and ')}.
             </p>}
-            <p className="text-[11px] text-neutral-400">{historyStatus} Research output is not investment advice.</p>
-            <div className="flex flex-wrap gap-3 text-[11px] text-neutral-500">
-              {messages.length > 0 && <button type="button" onClick={() => resetConversation()} className="underline">Delete this chat</button>}
-              {onClose && <button type="button" onClick={onClose} className="flex items-center gap-1 hover:text-neutral-300"><X size={12} /> Close chat</button>}
-              {archived.messages.length > 0 && <button type="button" onClick={restorePreviousConversation} className="flex items-center gap-1 hover:text-neutral-300"><Plus size={12} /> Restore previous</button>}
-            </div>
+            {!welcome && <p className="chat-disclosure">{historyStatus} Research only, no broker orders.</p>}
           </div>
+        </div>
+        {welcome && !attachment.preview && <ResearchStarters dataMode={dataMode}
+          disabled={busy || attachment.reading || !!attachment.problem}
+          onSubmit={text => {
+            if (prompt.trim() || (dataMode !== 'demo' && text.startsWith('Find')) || (trustedDemo && text.startsWith('Backtest'))) {
+              insertPrompt(text);
+            } else void submitText(text);
+          }}/>}
         </div>
       </div>
     </section>

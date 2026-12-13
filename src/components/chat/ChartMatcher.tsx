@@ -1,3 +1,6 @@
+import {agreedFamily,FamilyReceipt,verifyFamily} from '../../shared/patternFamily';
+import {archiveReceipt} from '../../client/chartArchive';
+import {revealChartResult} from '../../client/chartScroll';
 import {SessionMatcher} from './SessionMatcher';
 import {sessionIntervals,type SessionInterval} from '../../shared/chartSession';
 import {EventEvidence,EVENT_METHOD,EVENT_SCOPE,eventDays,eventBases,eventKnowledge,basisTitle,validEvents} from '../../shared/chartEvents';
@@ -6,8 +9,15 @@ import {SimulationEvidence,SIM_METHOD,SIM_SCOPE,SIM_SIZE,snapshots,snapshotLabel
 import {ChartRules,type ChartFilter,type FilterState} from './ChartRules';
 import {ChartConditionSchema,conditionLabel} from '../../shared/chartConditions';
 import {lastCompletedDemoDay, chartIntervals, chartPeriod, chartWindows, type ChartInterval } from '../../shared/chartIntervals';
-import { finalTrace, minmax, resample } from '../../shared/chartScore';
+import { compare, finalTrace, minmax, resample } from '../../shared/chartScore';
 import { UNIVERSE_OPTIONS } from '../../shared/data/symbols';
+import { chartMembers, CHART_50 } from '../../shared/chartBaskets';
+import { chartIntake, type ChartAttachment } from '../../client/chartIntake';
+import { chartSetup } from '../../client/chartSetup';
+import { isolateColorPlot } from '../../client/chartPlot';
+import type { ArchiveResult } from '../../client/chartArchive';
+import { ChartArchive } from './ChartArchive';
+import { ChartPlot, ChartScope, ChartMatches } from './ChartAnalysis';
 import { proposeChartRule, type ChartRuleChoice } from '../../client/visitorChartRule';
 import { ObservedShortlist } from './ObservedShortlist';
 import type { StrategyAST, SymbolMeta } from '../../shared/strategy/types';
@@ -26,13 +36,13 @@ import type { Reading } from '../../client/chartGeometry';
 import { ChartLabelReview } from './ChartLabelReview';
 
 type Point={x:number;y:number};
-type Trace={kind:'line'|'candles'|'manual';values:number[];bars?:number};
+type Trace={kind:'line'|'candles'|'manual';values:number[];bars?:number;coverage?:number;isolated?:boolean};
 const points=z.array(z.number().finite().min(0).max(1)).length(48);
 const count=z.number().int().nonnegative();
 const reply=z.object({
   mode:z.literal('demo'),source:z.literal('DETERMINISTIC_DEMO_V1'),method:z.enum(['generated-close-shape-v1',SIM_METHOD,EVENT_METHOD]),events:EventEvidence.optional(),simulation:SimulationEvidence.optional(),
   status:z.enum(['complete','partial','unavailable']),universe:z.string(),interval:z.enum(chartIntervals),window:count,requestedAsOf:z.iso.date().optional(),
-  condition:ChartConditionSchema.optional(),minScore:count.max(100).optional(),
+  family:FamilyReceipt.optional(),condition:ChartConditionSchema.optional(),minScore:count.max(100).optional(),
   latestThrough:z.iso.date().optional(), warnings:z.array(z.string().max(500)).max(12),trace:points,
   coverage:z.object({requested:count,attempted:count,evaluated:count,unavailable:count,skippedBudget:count,stale:count,
     qualified:count.optional(),filteredOut:count.optional(),conditionMiss:count.optional(),belowScore:count.optional()}),
@@ -80,8 +90,8 @@ function sketch(input:Point[]):Trace|undefined {
 function Shape({trace,other}:{trace:number[];other?:number[]}) {
   const line=(values:number[])=>values.map((v,i)=>[2+156*i/(values.length-1),38-36*v].join(',')).join(' ');
   return <svg viewBox="0 0 160 40" className="h-12 w-full" preserveAspectRatio="none" aria-label={other?'Trace comparison':'Interpreted shape'}>
-    <polyline points={line(trace)} fill="none" stroke="#7dd3fc" strokeWidth="1.7" vectorEffect="non-scaling-stroke" />
-    {other&&<polyline points={line(other)} fill="none" stroke="#fbbf24" strokeWidth="1.6" vectorEffect="non-scaling-stroke" />}
+    <polyline points={line(trace)} fill="none" stroke="#0d7066" strokeWidth="1.7" vectorEffect="non-scaling-stroke" />
+    {other&&<polyline points={line(other)} fill="none" stroke="#c34420" strokeDasharray="5 2" strokeWidth="1.6" vectorEffect="non-scaling-stroke" />}
   </svg>;
 }
 function explain(trace:Trace, sessions:number) {
@@ -93,6 +103,10 @@ function explain(trace:Trace, sessions:number) {
 }
 
 type MatcherProps={
+  /** Force a local-only review. Drops all job, observed and journal props. */
+  archiveOnly?:boolean;
+  composerAttachment?:ChartAttachment;
+  onBusyChange?:(busy:boolean)=>void;
   requestedInterval?:ChartInterval|SessionInterval;
   simulationLab?:boolean;
   historyLab?:boolean;
@@ -108,7 +122,11 @@ type MatcherProps={
   onReview:(symbolId:number,through:string)=>void;
   observed?:readonly BacktestResponse[];
 };
+function basketTitle(name:string) {
+  return name===CHART_50?'Nifty 50 illustration':name.replaceAll('_',' ');
+}
 function generatedBasket(name:string) {
+  if(name===CHART_50)return 'Fixed demo group. Not current or historical Nifty 50 membership.';
   if(name===EVENT_SCOPE)return 'Simulation only: six invented members, daily prices and illustrative adjustments. Not live or an exchange ranking.';
   if(name===SIM_SCOPE)return 'Simulation only: invented tickers and weekday prices. No live data or exchange membership.';
   if(['NSE','BSE','ALL'].includes(name))return 'Simulated catalog, not verified exchange listings.';
@@ -116,12 +134,35 @@ function generatedBasket(name:string) {
 }
 
 export function ChartMatcher(props:MatcherProps) {
+  return <GuardedChartMatcher key={props.composerAttachment?.id??'picker'} {...props}/>;
+}
+function GuardedChartMatcher(props:MatcherProps) {
   // Crossing modes must discard the image and trace, never forward them
   // from a browser-only comparison into a demo request.
-  return <Matcher key={props.observed===undefined?(props.simulationLab?(String(Boolean(props.calendarLab))+String(Boolean(props.sessionLab))+String(Boolean(props.eventsLab))+(props.historyLab?'history':'simulation')):'demo'):'observed'} {...props}/>;
+  const mode=props.archiveOnly?'archive':props.observed===undefined?(props.simulationLab?
+    [props.calendarLab,props.sessionLab,props.eventsLab,props.historyLab].map(Boolean).join(':'):'demo'):'observed';
+  // A previously accepted file must not silently reopen across a change of
+  // data mode. The owner supplies a fresh submission ID for each attachment.
+  const [opening]=useState({mode,id:props.composerAttachment?.id});
+  const stale=props.composerAttachment && opening.id===props.composerAttachment.id && opening.mode!==mode;
+  if(stale)return <section className="chat-chart-inline" role="status">Data mode changed. Attach the chart again.
+    <button type="button" onClick={()=>props.onClose()}>Close chart</button></section>;
+  if(props.archiveOnly)return <Matcher key={mode} archiveOnly onReview={()=>{}}
+    onClose={props.onClose} composerAttachment={props.composerAttachment} onBusyChange={props.onBusyChange}/>;
+  return <Matcher key={mode} {...props}/>;
 }
-function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLab,calendarLab,onClose,onReview,onJournal,observed,strategy,onDraft,symbols,initialTickers}:MatcherProps) {
+function Matcher({archiveOnly,requestedInterval,simulationLab,historyLab,eventsLab,sessionLab,calendarLab,onClose,onReview,onJournal,observed,strategy,onDraft,symbols,initialTickers,composerAttachment,onBusyChange}:MatcherProps) {
   const local=observed!==undefined;
+  const inline=Boolean(composerAttachment);
+  const [plan]=useState(()=>chartIntake(composerAttachment?.prompt,{
+    simulation:!!simulationLab,observed:local||!!archiveOnly,sessions:!!(simulationLab&&sessionLab)
+  }));
+  const prefilled=plan.interval??requestedInterval;
+  const [archive,setArchive]=useState(!!archiveOnly||plan.file);
+  const [archiveReport,setArchiveReport]=useState<ArchiveResult>();
+  const [fileBusy,setFileBusy]=useState(false);
+  const [shortlistBusy,setShortlistBusy]=useState(false);
+  const [shortlistSummary,setShortlistSummary]=useState<string>();
   const loaded=React.useMemo(()=>local?inspectObservedCharts(observed):undefined,[local,observed]);
   const [compared,setCompared]=useState(false);
   const modal=useRef<HTMLDialogElement>(null),canvas=useRef<HTMLCanvasElement>(null),file=useRef<HTMLInputElement>(null);
@@ -129,7 +170,8 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
   const path=useRef<Point[]>([]);
   const [trace,setTrace]=useState<Trace>(),[image,setImage]=useState(false),[draw,setDraw]=useState(false);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[result,setResult]=useState<Result>();
-  const [bars,setBars]=useState(''),[through,setDate]=useState(''),[universe,setUniverse]=useState('NIFTY_50');
+  const [bars,setBars]=useState(plan.window?String(plan.window):''),[through,setDate]=useState('');
+  const [universe,setUniverse]=useState<string>(inline?(plan.scope??''):'NIFTY_50');
   const [snapshot,setSnapshot]=useState('');
   const simulated=universe===SIM_SCOPE;
   const events=universe===EVENT_SCOPE;
@@ -139,23 +181,30 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
   const dated=historyLab&&simulated&&snapshot===snapshots[0];
   // Defaulting to daily silently misreads an unlabelled intraday screenshot.
   // A deliberate preselection may apply to the first file, never its replacement.
-  const requestedSession=requestedInterval==='5m'||requestedInterval==='15m';
-  const [interval,setInterval]=useState<ChartInterval>(requestedSession?'1D':requestedInterval??'1D');
+  const requestedSession=prefilled==='5m'||prefilled==='15m';
+  const [interval,setInterval]=useState<ChartInterval>(requestedSession?'1D':prefilled??'1D');
   const [reading,setReading]=useState<Reading>();
-  const sessions=Boolean(!local&&simulationLab&&sessionLab);
-  const [intraday,setIntraday]=useState<SessionInterval|undefined>(sessions&&requestedSession?requestedInterval:undefined);
-  const [chosen,setChosen]=useState(local||!!requestedInterval);
-  const [requested,setRequested]=useState(requestedInterval);
+  const [checkedLayer,setCheckedLayer]=useState(false);
+  const sessions=Boolean(!local&&!archive&&simulationLab&&sessionLab);
+  const [intraday,setIntraday]=useState<SessionInterval|undefined>(sessions&&requestedSession?prefilled:undefined);
+  const [chosen,setChosen]=useState((local&&!inline)||!!prefilled);
+  const [requested,setRequested]=useState(prefilled);
   const [replaced,setReplaced]=useState(false);
   const [sessionSummary,setSessionSummary]=useState<string>();
   const [confirmed,setConfirmed]=useState<ChartInterval|SessionInterval>();
   const [readingLabels,setReadingLabels]=useState(false),[readFailed,setReadFailed]=useState(false);
   const reader=useRef<AbortController|null>(null);
   const [filter,setFilter]=useState<FilterState>();
+  const [requireFamily,setRequireFamily]=useState(inline);
+  const family=(!filter&&!archive&&!events&&!local&&!intraday&&trace)?agreedFamily(trace.values):undefined;
+  const familyFilter=requireFamily?family:undefined;
   const awaiting=(events&&(!eventsLab||!simulationLab||local||interval!=='1D'||!known||!basis||!snapshot))||(dated&&!known)||!universe||filter==='pending'||(simulated&&(!simulationLab||local||interval!=='1D'||!snapshot));
   const mismatch=Boolean(trace?.bars&&bars&&trace.bars!==Number(bars));
   const mismatchLabel=Boolean(reading?.timeframe&&requested&&requested!==reading.timeframe);
-  const blocked=readingLabels||readFailed||reading?.multipleInstruments||mismatchLabel||Boolean(reading&&(!confirmed||confirmed!==(intraday??interval)||confirmed!==reading.timeframe));
+  const blocked=Boolean(trace?.isolated&&!checkedLayer)||readingLabels||readFailed||reading?.multipleInstruments||mismatchLabel||Boolean(reading&&(!confirmed||confirmed!==(intraday??interval)||confirmed!==reading.timeframe));
+  const working=busy||readingLabels||fileBusy||shortlistBusy;
+  useEffect(()=>{onBusyChange?.(working);},[working,onBusyChange]);
+  useEffect(()=>()=>onBusyChange?.(false),[onBusyChange]);
   const results=useRef<HTMLDivElement>(null);
   const journalled=useRef<Result|undefined>(undefined);
   const comparedRuns=React.useMemo(()=>compared&&loaded&&trace?compareObservedCharts(loaded,trace.values,Number(bars)):undefined,[compared,loaded,trace,bars]);
@@ -163,18 +212,26 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
     modal.current?.showModal();
     return ()=>{epoch.current++;reader.current?.abort();pending.current?.abort();bitmap.current?.close();bitmap.current=null;};
   },[]);
-  useEffect(()=>{if(result||comparedRuns)results.current?.scrollIntoView({block:'start'});},[result,comparedRuns]);
+  useEffect(()=>{if(result||comparedRuns)revealChartResult(results.current);},[result,comparedRuns]);
   useEffect(()=>{
     if(local||!onJournal||!result||!result.coverage.evaluated||journalled.current===result)return;
     journalled.current=result;
     // Only the visible, dated comparison receipt, never pixels, file details or normalized traces.
     const {mode,source,method,status,universe,window,interval,requestedAsOf,latestThrough,coverage,matches}=result;
-    onJournal({...(result.events?{events:result.events}:{}),...(result.simulation?{simulation:result.simulation}:{}),...(result.condition?{condition:result.condition,minScore:result.minScore}:{}),mode,source,method,status,universe,window,interval,requestedAsOf,latestThrough,coverage,
+    onJournal({...(result.family?{family:result.family}:{}),...(result.events?{events:result.events}:{}),...(result.simulation?{simulation:result.simulation}:{}),...(result.condition?{condition:result.condition,minScore:result.minScore}:{}),mode,source,method,status,universe,window,interval,requestedAsOf,latestThrough,coverage,
       matches:matches.map(({symbolId,ticker,score,start,through,bars,provenance})=>({symbolId,ticker,score,start,through,bars,provenance}))});
   },[result,onJournal,local]);
   const [choice,setChoice]=useState<ChartRuleChoice|''>('');
   const proposed=interval==='1D' && choice && trace && bars && strategy ? proposeChartRule(strategy,trace.values,Number(bars),choice) : undefined;
   const reset=()=>{setSessionSummary(undefined);setChoice('');setCompared(false);setResult(undefined);setError('');};
+  const changeSource=(fileMode:boolean)=>{
+    if(archiveOnly||working||fileMode===archive)return;
+    setArchive(fileMode);setFilter(undefined);reset();setArchiveReport(undefined);setShortlistSummary(undefined);
+    setIntraday(undefined);setUniverse('');setSnapshot('');setDate('');setKnown('');setBasis('');
+    if(intraday||interval!=='1D'){
+      setConfirmed(undefined);setRequested(undefined);setChosen(false);setBars('');setInterval('1D');
+    }
+  };
   const original=()=>{
     const c=canvas.current!,source=bitmap.current;
     if(source)c.getContext('2d')!.drawImage(source,0,0,c.width,c.height);
@@ -184,15 +241,16 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
     const x=Math.floor(c.width*Math.min(a.x,b.x)),y=Math.floor(c.height*Math.min(a.y,b.y));
     const w=Math.floor(c.width*Math.abs(a.x-b.x)),h=Math.floor(c.height*Math.abs(a.y-b.y));
     const ctx=c.getContext('2d')!;
-    reset();setTrace(undefined);original();
+    reset();setCheckedLayer(false);setTrace(undefined);original();
     if(w<144||h<72){setError('Choose a larger area with a clear line or separate candles.');return;}
-    const read=traceChart(ctx.getImageData(x,y,w,h));
+    const pixels=ctx.getImageData(x,y,w,h),direct=traceChart(pixels);
+    const read=direct.ok?direct:isolateColorPlot(pixels)??direct;
     if(w!==c.width||h!==c.height){ctx.strokeStyle='#7dd3fc';ctx.lineWidth=3;ctx.strokeRect(x,y,w,h);}
     if(!read.ok){setError(read.reason+' Try cropping just the plot or draw the shape.');return;}
-    setTrace({kind:read.kind,values:read.values,...(read.bars?{bars:read.bars}:{})});
+    setTrace({kind:read.kind,values:read.values,coverage:read.coverage,isolated:!direct.ok,...(read.bars?{bars:read.bars}:{})});
   };
   const readLabels=async()=>{
-    if(!bitmap.current||busy||reader.current)return;
+    if(archiveOnly||!bitmap.current||working||reader.current)return;
     const controller=new AbortController();
     reader.current=controller;
     setIntraday(undefined);reset();setFilter(undefined);setBars('');setConfirmed(undefined);setReadFailed(false);setReading(undefined);setReadingLabels(true);
@@ -213,8 +271,8 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
   const select=async(selected:File)=>{
     reader.current?.abort();reader.current=null;setReadingLabels(false);
     if(reading||readingLabels||readFailed||image){
-      setBars('');setChosen(local);setInterval('1D');setRequested(undefined);setReplaced(true);
-      setIntraday(undefined);setUniverse('NIFTY_50');setDate('');setSnapshot('');setBasis('');setKnown('');
+      setBars('');setChosen(local&&!inline);setInterval('1D');setRequested(undefined);setReplaced(true);
+      setIntraday(undefined);setUniverse(inline?'':'NIFTY_50');setDate('');setSnapshot('');setBasis('');setKnown('');
     }
     setFilter(undefined);setReading(undefined);setReadFailed(false);setConfirmed(undefined);
     const ticket=++epoch.current;
@@ -231,13 +289,21 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
       if(epoch.current===ticket)setError(e instanceof ChartImageError?e.message:'Cannot read this chart. Choose a still PNG or JPEG.');
     } finally {if(epoch.current===ticket)setBusy(false);}
   };
+  useEffect(()=>{
+    if(!composerAttachment)return;
+    // React StrictMode may set up and tear down the same mount twice. The
+    // queued decode belongs only to the surviving mount, never to a render.
+    let active=true;
+    void Promise.resolve().then(()=>{if(active)void select(composerAttachment.file);});
+    return ()=>{active=false;};
+  },[]);
   const position=(e:React.PointerEvent<HTMLCanvasElement>)=>{
     const box=e.currentTarget.getBoundingClientRect(),clamp=(v:number)=>Math.max(0,Math.min(1,v));
     return {x:clamp((e.clientX-box.left)/box.width),y:clamp((e.clientY-box.top)/box.height)};
   };
   const move=(e:React.PointerEvent<HTMLCanvasElement>)=>{
     const c=e.currentTarget;
-    if(busy||readingLabels||!c.hasPointerCapture(e.pointerId)||!path.current.length)return;
+    if(working||!c.hasPointerCapture(e.pointerId)||!path.current.length)return;
     const xy=position(e),origin=path.current[0],ctx=c.getContext('2d')!;
     if(draw && xy.x>path.current.at(-1)!.x && path.current.length<1500)path.current.push(xy);
     original();ctx.strokeStyle='#fbbf24';ctx.lineWidth=Math.max(c.width/240,2);ctx.beginPath();
@@ -246,7 +312,7 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
     ctx.stroke();
   };
   const submit=async()=>{
-    if(!chosen||intraday||!trace||!bars||busy||blocked||mismatch||awaiting||pending.current)return;
+    if(archiveOnly||archive||filter==='pending'||!chosen||intraday||!trace||!bars||working||blocked||mismatch||(!local&&awaiting)||pending.current)return;
     if(local){
       if(loaded?.ok)setCompared(true);
       return;
@@ -255,7 +321,7 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
     const controller=new AbortController();
     pending.current=controller;
     try {
-      const body={...(events?{asKnownOn:known,basis}:{}),...(dated?{asKnownOn:known}:{}),...(filter??{}),trace:trace.values,window:Number(bars),universe,interval,...(date?{asOf:date}:{})};
+      const body={...(familyFilter?{sameFamily:true}:{}),...(events?{asKnownOn:known,basis}:{}),...(dated?{asKnownOn:known}:{}),...(filter??{}),trace:trace.values,window:Number(bars),universe:universe==='NIFTY_50'?CHART_50:universe,interval,...(date?{asOf:date}:{})};
       const response=await fetch(events?'/api/v2/chart-events':simulated?'/api/v2/chart-simulation':'/api/v2/chart-similarity',{
         method:'POST',mode:'same-origin',redirect:'error',headers:{'Content-Type':'application/json'},
         body:JSON.stringify(body),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(25000)]),
@@ -264,6 +330,9 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
       const check=report.coverage;
       const query=minmax(resample(trace.values));
       const expected=check.evaluated===0?'unavailable':check.skippedBudget||check.unavailable?'partial':'complete';
+      const basket=UNIVERSE_OPTIONS.find(option=>option.id===universe);
+      const members=basket?chartMembers(basket.id==='NIFTY_50'?CHART_50:basket.id).sort((a,b)=>a.id-b.id):[];
+      const eligible=new Map(members.slice(0,200).map(row=>[row.id,row.ticker]));
       const validScope=events
         ? report.method===EVENT_METHOD&&report.events&&!report.simulation&&interval==='1D'&&check.requested===6&&
           check.skippedBudget===0&&check.stale===0&&report.latestThrough===date&&
@@ -273,14 +342,17 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
           check.skippedBudget===0&&check.stale===0&&report.latestThrough===(check.evaluated?date:undefined)&&
           validRevision(report.simulation.revisionProof,date,dated?known:undefined)&&
           verifySimulation(report.simulation,date,body.window,check.unavailable,report.matches)
-        : report.method==='generated-close-shape-v1'&&!report.events&&!report.simulation&&check.attempted<=200;
-      if(!validScope||!validFilterResult(report,filter)||report.interval!==interval||!query||finalTrace(query).some((value,i)=>value!==report.trace[i])||
+        : report.method==='generated-close-shape-v1'&&!report.events&&!report.simulation&&!!basket&&
+          check.requested===members.length&&check.attempted===eligible.size&&(body.universe!==CHART_50||members.length===50)&&
+          report.matches.every(match=>eligible.get(match.symbolId)===match.ticker);
+      if(!validScope||!verifyFamily(familyFilter,report.family,check.evaluated,report.matches)||!validFilterResult(report,filter)||report.interval!==interval||!query||finalTrace(query).some((value,i)=>value!==report.trace[i])||
         report.status!==expected||check.stale>check.evaluated||
-        report.matches.length!==Math.min(8,check.qualified??check.evaluated)||new Set(report.matches.map(row=>row.symbolId)).size!==report.matches.length||
+        report.matches.length!==Math.min(8,report.family?.matching??check.qualified??check.evaluated)||new Set(report.matches.map(row=>row.symbolId)).size!==report.matches.length||
         (check.evaluated>0&&(!report.latestThrough||Boolean(date&&report.latestThrough>date)))||
-        report.window!==body.window||report.universe!==universe||report.requestedAsOf!==body.asOf||
+        report.window!==body.window||report.universe!==body.universe||report.requestedAsOf!==body.asOf||
         check.attempted!==check.evaluated+check.unavailable||check.requested!==check.attempted+check.skippedBudget||
-        report.matches.some((match,i)=>match.bars!==body.window||match.start>=match.through||match.through!==report.latestThrough||
+        report.matches.some((match,i)=>Math.min(...match.trace)!==0||Math.max(...match.trace)!==1||
+          Math.abs(compare(query,match.trace).score-match.score)>.052||match.bars!==body.window||match.start>=match.through||match.through!==report.latestThrough||
           (i>0&&match.score>report.matches[i-1].score)||Boolean(date&&match.through>date)))
         throw new Error('Invalid result');
       if(!controller.signal.aborted)setResult(report);
@@ -288,75 +360,104 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
     finally{if(!controller.signal.aborted)setBusy(false);pending.current=null;}
   };
   const close=()=>{
-    if(local){onClose();return;}
-    if(intraday){onClose(sessionSummary);return;}
+    if(archive){
+      onClose(archiveReport?archiveReceipt(archiveReport):
+        inline?'Closed file review without a completed comparison. No file was uploaded.':undefined);
+      return;
+    }
+    if(local){
+      const count=comparedRuns?.rows?.length;
+      onClose(shortlistSummary??(count?'Compared '+count+' loaded run'+(count===1?'':'s')+' over '+bars+
+        ' daily closes. This is not a market scan.':inline?'Closed observed chart review. No verified comparison to report.':undefined));
+      return;
+    }
+    if(intraday){onClose(sessionSummary??(inline?'Closed the session review without a completed comparison.':undefined));return;}
+    const prefix=result?.family?'AI + outline: '+result.family.name+'. '+result.family.matching+' in this family, '+result.family.excluded+' different or unclear. ':
+      inline&&trace&&result?'Visual outline: '+chartSetup(trace.values).label+'. ':'';
+    if(inline&&!result){onClose(working?'Chart review stopped. No verified result was retained.':'Closed chart review without a completed comparison.');return;}
     if(result&&(result.simulation||result.events)){
       const {evaluated,requested,unavailable}=result.coverage;
       const first=result.matches[0];
       const outcome=first?'Closest qualifying shape: '+first.ticker+' · '+first.score+'/100.':
-        evaluated?'No evaluated shape met both requirements.':'No comparable histories. This is not a zero-match result.';
+        evaluated?'No evaluated shape met the selected filters.':'No comparable histories. This is not a zero-match result.';
       const rule=result.condition?' '+conditionLabel(result.condition)+' · shape ≥ '+result.minScore+'/100.':'';
       const proof=result.simulation?.revisionProof;
       const label=result.events?' · known through '+result.events.asKnownOn+' · '+basisTitle[result.events.basis]+' · roster v'+result.events.version:proof?' · known through '+proof.asKnownOn+' · release '+proof.publishedOn:'';
-      onClose('Simulation only, not live. '+result.requestedAsOf+label+' · '+result.window+' daily closes. '+evaluated+' of '+requested+
+      onClose(prefix+'Simulation only, not live. '+result.requestedAsOf+label+' · '+result.window+' daily closes. '+evaluated+' of '+requested+
         ' invented instruments compared, '+unavailable+' excluded.'+rule+' '+outcome);
       return;
     }
     const first=result?.matches[0];
-    onClose(first&&result?'Closest generated shape: '+first.ticker+' · '+first.score+'/100 over '+result.window+' '+chartPeriod[result.interval]+' closes through '+first.through+'. Compared '+result.coverage.evaluated+' of '+result.coverage.requested+' bundled instruments.'+(result.condition?' Filter: '+conditionLabel(result.condition)+' · minimum shape '+result.minScore+'/100.':'')+(result.condition?'':' Ranked by proximity only, with no minimum score. Even the closest shape may be dissimilar.')+' Similarity is not a forecast.':undefined);
+    onClose(first&&result?prefix+(inline?basketTitle(result.universe)+' demo. ':'')+'Closest generated shape: '+first.ticker+' · '+first.score+'/100 over '+result.window+' '+chartPeriod[result.interval]+' closes through '+first.through+'. Compared '+result.coverage.evaluated+' of '+result.coverage.requested+' bundled instruments.'+(result.condition?' Filter: '+conditionLabel(result.condition)+' · minimum shape '+result.minScore+'/100.':'')+(result.condition||result.family?'':' Ranked by proximity only, with no minimum score. Even the closest shape may be dissimilar.')+' Similarity is not a forecast.':result?
+      prefix+'Generated data only. Compared '+result.coverage.evaluated+' of '+result.coverage.requested+
+      (result.coverage.evaluated?' instruments. No result met the confirmed requirements.':' instruments. No comparable history; not a zero-match result.'):undefined);
   };
   const control='block w-full min-w-0 rounded-lg border border-white/15 bg-neutral-900 px-2 py-2 text-neutral-100';
-  return <dialog ref={modal} onCancel={e=>{e.preventDefault();close();}} aria-label="Find a similar chart"
-      className="fixed inset-0 m-auto max-h-[92dvh] w-[94vw] max-w-[640px] overflow-auto rounded-2xl border border-white/15 bg-[#16171a] p-0 text-sm text-neutral-100 shadow-2xl backdrop:bg-black/75">
-    <header className="sticky top-0 z-10 flex items-center justify-between border-b border-white/10 bg-[#16171a] px-4 py-3">
-      <h2 className="font-semibold">{local?'Compare with loaded runs':'Find a similar chart'}</h2>
-      <button type="button" aria-label="Close chart" className="rounded p-1 text-neutral-300" onClick={close}><X size={18}/></button>
+  const body=<>
+    <header className="chart-toolbar">
+      {inline?<span>{archive?'File comparison':local?'Observed data':'Generated demo'} · No AI upload</span>:
+        <h2 className="font-semibold">{local?'Compare with loaded runs':'Find a similar chart'}</h2>}
+      <button type="button" aria-label="Close chart" className="chart-text" onClick={close}>
+        {inline&&(working?'Stop':'Close')}<X size={17} aria-hidden="true"/>
+      </button>
     </header>
-    <section className="space-y-3 p-4">
-      <p className="text-xs leading-5 text-neutral-300">{local?'The image and shape stay in this tab. Compare loaded runs offline, or review up to three exact tickers before requesting daily prices. No market-wide search.':'Your image stays in this tab. Only the numeric shape, settings and an optional confirmed rule go to the local demo. No AI upload.'}</p>
-      {requested&&<p className="text-xs text-sky-200">Requested in chat: {requested}. Check this against your image. No label has been verified automatically.</p>}
+    <section className="chart-body">
+      <p className="chart-hint">{archiveOnly?'Browser only · No market feed. Your chart and price file stay in this tab.':
+        archive?'Your chart and price file stay in this tab. No data is sent for matching.':local?
+        'Compare loaded daily runs, or review up to three exact tickers before fetching prices. No exchange-wide feed. The image and shape stay in this tab.':
+        'Only the outline and confirmed settings go to the demo. Your image stays here.'}</p>
+      {!replaced&&plan.messages.filter(message=>!archiveOnly||!message.startsWith('No exchange-wide feed')).map(message=><p key={message} className="chart-notice">{message}</p>)}
+      {requested&&<p className="text-xs text-sky-200">Check your requested interval: {requested}.</p>}
       {replaced&&!chosen&&!reading&&<p className="text-xs text-amber-200">New image. Choose its interval again. The previous settings were cleared.</p>}
-      {loaded&&!loaded.ok&&<p role="status" className="text-sm text-amber-200">{loaded.reason}</p>}
-      {loaded?.ok&&<ul className="space-y-1 text-xs text-neutral-300">{loaded.rows.map((row,i)=>
+      {!archive&&loaded&&!loaded.ok&&<p role="status" className="text-sm text-amber-200">{loaded.reason}</p>}
+      {!archive&&loaded?.ok&&<ul className="space-y-1 text-xs text-neutral-300">{loaded.rows.map((row,i)=>
         <li key={row.id}>Run {i+1} · {row.exchange}:{row.ticker} · {row.bars.length} sessions through {row.bars.at(-1)!.date} · {row.source}</li>)}</ul>}
-      {(!local||loaded?.ok||onDraft)&&<>
-      <input ref={file} type="file" aria-label="Chart image" accept="image/png,image/jpeg" disabled={busy} className="sr-only" onChange={e=>{
+      {(!local||loaded?.ok||onDraft||inline)&&<>
+      <input ref={file} type="file" aria-label="Chart image" accept="image/png,image/jpeg" disabled={busy||fileBusy||shortlistBusy} tabIndex={-1} className="sr-only" onChange={e=>{
         const pick=e.target.files?.[0];e.target.value='';if(pick)void select(pick);
       }}/>
-      <button type="button" onClick={()=>file.current?.click()} disabled={busy}
-        className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-sky-300/40 bg-sky-200/5 p-3 text-sky-200">
-        <Upload size={16}/>{image?'Replace chart':'Choose chart'} · PNG or JPEG, up to 5 MiB
+      <div className="chart-tools">
+      <button type="button" onClick={()=>file.current?.click()} disabled={busy||fileBusy||shortlistBusy}
+        className={image?"chart-replace chart-text":"chart-upload chart-secondary"}>
+        <Upload size={16}/>{image?'Replace chart':'Choose chart · PNG or JPEG, up to 5 MiB'}
       </button>
-      {image&&<div className="space-y-2">
+      {image&&<div className="chart-edit">
         <div className="flex flex-wrap items-center gap-3 text-xs">
-          <button type="button" disabled={busy||readingLabels} aria-pressed={!draw} className="flex items-center gap-1 aria-pressed:text-sky-300" onClick={()=>{setDraw(false);inspect();}}><Crop size={14}/>Crop plot</button>
-          <button type="button" disabled={busy||readingLabels} aria-pressed={draw} className="flex items-center gap-1 aria-pressed:text-sky-300" onClick={()=>{setDraw(true);setTrace(undefined);reset();original();}}><Pencil size={14}/>Draw trace</button>
-          <button type="button" disabled={busy||readingLabels} className="ml-auto text-neutral-300 underline" onClick={()=>{setDraw(false);inspect();}}>Reset</button>
+          <button type="button" disabled={working} aria-pressed={!draw} className="flex items-center gap-1 aria-pressed:text-sky-300" onClick={()=>{setDraw(false);inspect();}}><Crop size={14}/>Crop plot</button>
+          <button type="button" disabled={working} aria-pressed={draw} className="flex items-center gap-1 aria-pressed:text-sky-300" onClick={()=>{setDraw(true);setTrace(undefined);reset();original();}}><Pencil size={14}/>Draw trace</button>
+          <button type="button" disabled={working} className="ml-auto text-neutral-300 underline" onClick={()=>{setDraw(false);inspect();}}>Reset</button>
         </div>
-        <p className="text-xs text-neutral-400">{draw?'Drag from left to right over at least half the chart.':'Drag a box around just the price plot to refine the trace.'}</p>
       </div>}
+      </div>
+      {image&&<p className="chart-tip">{draw?'Draw left to right across at least half the chart.':'Drag a box on the image to crop the plot.'}</p>}
+      <div className="chart-board" data-traced={Boolean(trace)}>
       <canvas ref={canvas} aria-label="Local chart preview" hidden={!image}
-        className="mx-auto h-auto max-h-72 max-w-full touch-none cursor-crosshair rounded-lg"
+        className="chart-preview mx-auto h-auto max-h-72 max-w-full touch-none cursor-crosshair rounded-lg"
         onPointerDown={e=>{
-          if(busy||readingLabels||!e.isPrimary)return;
-          reset();setTrace(undefined);original();e.currentTarget.setPointerCapture(e.pointerId);path.current=[position(e)];
-        }} onPointerMove={move} onPointerCancel={()=>{path.current=[];}}
+          if(working||!e.isPrimary)return;
+          reset();original();e.currentTarget.setPointerCapture(e.pointerId);path.current=[position(e)];
+        }} onPointerMove={move} onPointerCancel={()=>{path.current=[];original();setTrace(undefined);}}
         onPointerUp={e=>{
-          if(busy||readingLabels||!e.currentTarget.hasPointerCapture(e.pointerId)||!path.current.length)return;
+          if(working||!e.currentTarget.hasPointerCapture(e.pointerId)||!path.current.length)return;
           move(e);
           if(!draw)inspect(path.current[0],position(e));
           else {const read=sketch(path.current);setTrace(read);if(!read)setError('Draw a non-flat line from left to right across at least half the chart.');}
           path.current=[];
         }}/>
-      {image&&<>
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <button type="button" disabled={busy||readingLabels} className="rounded-lg border border-sky-200/50 px-3 py-2 font-semibold text-sky-200 disabled:opacity-40" onClick={()=>void readLabels()}>Read chart labels</button>
-          <span className="text-neutral-400">Optional · English · local reader, about 7 MB</span>
+      {trace&&<ChartPlot values={trace.values} source={trace.kind} isolated={trace.isolated}
+        coverage={trace.coverage} bars={trace.bars} explain={explain(trace,Number(bars))}/>}
+      </div>
+      {trace?.isolated&&<label className="chart-check"><input type="checkbox" checked={checkedLayer} disabled={working}
+        onChange={e=>{setCheckedLayer(e.target.checked);reset();}}/>I checked the colored outline is the price plot.</label>}
+      {image&&!archiveOnly&&<>
+        <div className="chart-read">
+          <button type="button" disabled={working} className="rounded-lg border border-sky-200/50 px-3 py-2 font-semibold text-sky-200 disabled:opacity-40" onClick={()=>void readLabels()}>Read chart labels</button>
+          <span className="text-neutral-400">Optional · English · ~7 MB on device</span>
         </div>
         {readingLabels&&<p role="status" className="text-sky-200">Reading labels on your device…</p>}
         {readFailed&&<p role="alert" className="text-amber-200">Local label reading failed. No comparison. Try again or replace the image.</p>}
-        {reading&&<ChartLabelReview requested={requested} sessionLab={sessions} reading={reading} local={local} confirmed={confirmed} confirm={id=>{
-          if(reading.multipleInstruments||mismatchLabel||id!==reading.timeframe||local&&id!=='1D')return;
+        {reading&&<ChartLabelReview requested={requested} sessionLab={sessions} reading={reading} local={local||archive} confirmed={confirmed} confirm={id=>{
+          if(reading.multipleInstruments||mismatchLabel||id!==reading.timeframe||(local||archive)&&id!=='1D')return;
           setChosen(true);
           if(id==='5m'||id==='15m'){
             if(!sessions)return;
@@ -368,19 +469,25 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
         }}/>}
       </>}
       {error&&<p role="alert" className="text-sm leading-5 text-amber-200">{error}</p>}
-      {trace&&<div className="rounded-xl bg-black/25 p-3">
-        <Shape trace={trace.values}/>
-        <p className="mt-2 text-xs leading-5 text-sky-200">{explain(trace,Number(bars))}</p>
-        {trace.bars&&<p className="text-xs text-sky-200">Possible {trace.bars}-candle shape from the price panel. Verify it above, or crop or draw your own.</p>}
-      </div>}
-      <p className="text-xs leading-5 text-neutral-400">Check the extracted shape and select the chart’s bar interval and length. A screenshot alone cannot confirm a timeframe, ticker, prices, dates or volume.</p>
+
+
+      {image&&archiveOnly&&!chosen&&<p className="chart-notice">The image alone can’t confirm the interval. Choose daily closes only if that’s what your chart shows.</p>}
+      {image&&!archiveOnly&&<fieldset disabled={working} className="chart-source">
+        <legend>Compare against</legend>
+        <div>
+          <button type="button" aria-pressed={!archive} onClick={()=>changeSource(false)}>{local?'Runs & shortlist':'Generated demo'}</button>
+          <button type="button" aria-pressed={archive} onClick={()=>changeSource(true)}>My daily CSV</button>
+        </div>
+      </fieldset>}
+      {!archiveOnly&&!archive&&<>
       {!local&&confirmed&&reading&&!blocked&&<ChartRules reading={reading} interval={confirmed} busy={busy} filter={filter}
         change={next=>{setFilter(next);reset();}}/>}
       {!blocked&&!local&&!chosen&&<p className="text-xs text-sky-200">Read the labels or choose one bar interval yourself. No interval is assumed.</p>}
       {!blocked&&sessions&&<label className="block min-w-0 text-xs text-neutral-400">Bar interval
-        <select aria-label="Bar interval" className={control} disabled={busy||Boolean(reading)||(!intraday&&(simulated||events))} value={chosen?intraday??interval:''}
+        <select aria-label="Bar interval" className={control} disabled={working||Boolean(reading)||(chosen&&!intraday&&(simulated||events))} value={chosen?intraday??interval:''}
           onChange={e=>{
             const next=e.target.value;
+            if(next!=='1D'&&(simulated||events)){setUniverse('');setSnapshot('');setKnown('');setBasis('');}
             setChosen(true);setRequested(undefined);
             if(next==='5m'||next==='15m')setIntraday(next);
             else{setIntraday(undefined);setInterval(next as ChartInterval);}
@@ -394,32 +501,39 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
       {sessions&&intraday&&!blocked?<SessionMatcher calendarLab={calendarLab} key={intraday+':'+String(trace?.values)}
         trace={trace?.values} detected={trace?.bars} interval={intraday} busy={busy} setBusy={setBusy} filter={filter}
         onJournal={onJournal} onSummary={setSessionSummary} onClose={onClose} shape={(a,b)=><Shape trace={a} other={b}/>}/>:<>
-      {!blocked&&<div className="grid grid-cols-2 gap-3 text-xs text-neutral-400">
-        {local?<p className="col-span-2">Observed comparisons use daily closes only. No intraday or market-wide search.</p>:
-          sessions?null:<label className="min-w-0">Bar interval<select aria-label="Bar interval" className={control} disabled={busy||Boolean(reading)||simulated||events} value={chosen?interval:''}
-            onChange={e=>{setChosen(true);setRequested(undefined);setInterval(e.target.value as ChartInterval);setBars('');reset();}}>
+      {!blocked&&<div className="chart-fields grid grid-cols-2 gap-3 text-xs text-neutral-400">
+         {local?<div className="col-span-2">
+          <p>Observed comparisons use daily closes only. No intraday or market-wide search.</p>
+          {inline&&!chosen&&<button type="button" className="chart-secondary" disabled={working} onClick={()=>{setChosen(true);setRequested(undefined);}}>Use daily closes</button>}
+        </div>:
+          sessions?null:<label className="min-w-0">Bar interval<select aria-label="Bar interval" className={control} disabled={working||Boolean(reading)||(chosen&&(simulated||events))} value={chosen?interval:''}
+            onChange={e=>{setChosen(true);setRequested(undefined);if(e.target.value!=='1D'&&(simulated||events)){setUniverse('');setSnapshot('');setKnown('');setBasis('');}setInterval(e.target.value as ChartInterval);setBars('');reset();}}>
             <option disabled value="">Choose interval…</option>
             {chartIntervals.map(id=><option key={id} value={id}>{id} · {chartPeriod[id]}</option>)}
           </select></label>}
-        <label className="min-w-0">{interval==='1D'?'Daily sessions':interval==='1W'?'Complete weeks':'Complete months'}<select className={control} disabled={busy||!chosen} value={bars} onChange={e=>{setBars(e.target.value);reset();}}>
+        <label className="min-w-0">{interval==='1D'?'Daily sessions':interval==='1W'?'Complete weeks':'Complete months'}<select aria-label={interval==='1D'?'Daily sessions':interval==='1W'?'Complete weeks':'Complete months'} className={control} disabled={working||!chosen} value={bars} onChange={e=>{setBars(e.target.value);reset();}}>
           <option value="">Select…</option>{chartWindows(interval).map(v=><option key={v} value={v}>{v} {chartPeriod[interval]} bars</option>)}</select></label>
-        {!local&&<><label className="min-w-0">Universe<select className={control} disabled={busy} value={universe}
-          onChange={e=>{if(e.target.value===SIM_SCOPE||e.target.value===EVENT_SCOPE){setChosen(true);setInterval('1D');}setUniverse(e.target.value);setBasis('');setSnapshot('');setKnown('');reset();}}>
+        {!local&&<><label className="min-w-0">Universe<select aria-label="Universe" className={control} disabled={working} value={universe}
+          onChange={e=>{if(e.target.value===SIM_SCOPE||e.target.value===EVENT_SCOPE){if(!inline)setChosen(true);setInterval('1D');}setUniverse(e.target.value);setBasis('');setSnapshot('');setKnown('');setDate('');reset();}}>
           {!universe&&<option value="">Choose universe…</option>}
           {simulationLab&&eventsLab&&interval==='1D'&&<option value={EVENT_SCOPE}>Event simulation · 6 · daily only</option>}
-          {simulationLab&&interval==='1D'&&<option value={SIM_SCOPE}>Simulation · 2,051 · daily only</option>}
-          {UNIVERSE_OPTIONS.filter(({id})=>id!=='POPULAR_INDICES').map(({id})=><option key={id} value={id}>{id.replaceAll('_',' ')}</option>)}</select></label>
+          {simulationLab&&interval==='1D'&&<option value={SIM_SCOPE}>Full simulation · 2,051 · daily only</option>}
+          {UNIVERSE_OPTIONS.filter(({id})=>id!=='POPULAR_INDICES').map(({id})=><option key={id} value={id}>{id==='ALL'?'Bundled sample · max 200':id.replaceAll('_',' ')+(id==='NSE'||id==='BSE'?' · max 200':'')}</option>)}</select></label>
         {events?<label className="min-w-0">Price through<select className={control} aria-label="Price through" value={snapshot}
           disabled={busy} onChange={e=>{setSnapshot(e.target.value);setKnown('');setBasis('');reset();}}>
           <option value="">Choose date…</option>
           {eventDays.map(d=><option value={d} key={d}>{d}</option>)}
-        </select></label>:simulated?<label className="min-w-0">Simulation snapshot<select className={control} value={snapshot}
+        </select></label>:simulated?<label className="min-w-0">Simulation snapshot<select aria-label="Simulation snapshot" className={control} value={snapshot}
           disabled={busy} onChange={e=>{setSnapshot(e.target.value);setKnown('');reset();}}>
           <option value="">Choose date…</option>
           {snapshots.map(d=><option value={d} key={d}>{d} · {snapshotLabels[d]}</option>)}
         </select></label>:
         <label className="min-w-0">Through date (optional)<input className={control} disabled={busy} type="date" value={date} onChange={e=>{setDate(e.target.value);setResult(undefined);}}/></label>}</>}
       </div>}
+      {!blocked&&!local&&<ChartScope selected={universe} daily={interval==='1D'} simulation={!!simulationLab}
+        disabled={working} onChange={next=>{
+          if(next===universe)return;setUniverse(next);setBasis('');setSnapshot('');setKnown('');setDate('');reset();
+        }}/>}
       {!blocked&&events&&<div className="space-y-2 rounded-lg border border-sky-200/20 p-3 text-xs leading-5">
         <div className="grid grid-cols-2 gap-2">
           <label className="min-w-0">Known through<select aria-label="Known through" value={known} className={control}
@@ -446,22 +560,30 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
         <p className="mt-2 text-neutral-300">The last price stays dated {snapshot}. Only corrections published by the selected date can change the result. No later bars are added.</p>
       </div>}
       {mismatch&&<p role="alert" className="text-amber-200">The selected window differs from the detected candle count. Choose the same number of bars, crop the plot or draw the intended shape.</p>}
-      {!local&&<div className="space-y-1 text-xs leading-5 text-neutral-400">
+      {!local&&<div className="chart-conditions space-y-1 text-xs leading-5 text-neutral-400">
         {events?<p>Test roster changes, ticker reuse and corrected prices. Pick all three settings. Select another universe to change intervals.</p>:simulated?<p>2,051 simulated instruments · daily only · 320 sessions per history. Change universe to switch intervals.
           {snapshot&&' '+snapshot+' · '+snapshotLabels[snapshot as keyof typeof snapshotLabels]+'.'}</p>:
-          <p>Generated data only. Up to 200 bundled stocks in ID order, not a whole-exchange search. {sessions?'For a separate six-stock simulation choose 5m or 15m.':'No intraday bars.'}</p>}
-        <p className="text-amber-200">{universe?generatedBasket(universe):'The selected simulation is daily only. Choose a different universe to continue.'}</p>
+          null}
+        {(!universe||events||simulated||universe==='BANK_NIFTY')&&<p className="text-amber-200">{universe?generatedBasket(universe):'Choose one universe to enable the comparison.'}</p>}
         {!blocked&&interval!=='1D'&&<p className="text-amber-200">Comparing the last weekday close of each full {interval==='1W'?'Monday–Friday week':'calendar month'}. Unfinished periods are excluded. Strategy rules and backtests remain daily.</p>}
       </div>}
-      {(!local || loaded?.ok) && <button type="button" disabled={!chosen||!trace||!bars||busy||blocked||mismatch||awaiting} onClick={()=>void submit()} className="w-full rounded-xl bg-sky-200 px-4 py-2.5 font-semibold text-slate-950 disabled:opacity-40">{local?'Compare with loaded runs':'Find similar stocks'}</button>}
-      {!blocked && !mismatch && local && symbols && trace && bars && !busy && <ObservedShortlist
-        key={bars+':'+trace.values.join(',')} initialTickers={initialTickers} symbols={symbols} sessions={Number(bars)} shape={trace.values} onReview={onReview}/>}
-      {!simulated && !events && !filter && !blocked && !mismatch && interval==='1D' && trace && bars && strategy && onDraft && (
+      {!blocked&&chosen&&trace&&family&&<div className="chart-family">
+        <label className="chart-check"><input type="checkbox" checked={requireFamily} disabled={working}
+          onChange={event=>{setRequireFamily(event.target.checked);reset();}}/>
+          Match the same setup: {family}
+        </label>
+        <p>Check every eligible window before ranking. The local AI and outline rules must agree. Turn this off to see nearest shapes instead.</p>
+      </div>}
+      {!local&&!events&&!blocked&&chosen&&trace&&!family&&!filter&&<p>No agreed setup. Ranking by outline only, not a recognized family.</p>}
+      {(!local || loaded?.ok) && <button type="button" disabled={!chosen||!trace||!bars||working||blocked||mismatch||(!local&&awaiting)} onClick={()=>void submit()} className="chart-primary">{local?'Compare with loaded runs':'Find similar stocks'}</button>}
+      {!blocked && !mismatch && local && symbols && trace && bars && !busy && chosen && <ObservedShortlist
+        key={bars+':'+trace.values.join(',')} initialTickers={initialTickers} symbols={symbols} sessions={Number(bars)} shape={trace.values} onReview={onReview} onBusyChange={setShortlistBusy} onSummary={setShortlistSummary}/>}
+      {!simulated && !events && !filter && !blocked && !mismatch && chosen && interval==='1D' && trace && bars && strategy && onDraft && (
         <details className="rounded-xl border border-white/10 p-3 text-xs leading-5">
           <summary className="cursor-pointer text-sky-200">Turn this shape into entry conditions</summary>
           <p className="my-2 text-neutral-300">Choose a basic two-part direction. This approximation adds conditions to the current Builder entry. It does not infer prices, a ticker or a timeframe.</p>
           <label>Reviewed shape
-            <select aria-label="Reviewed shape" className={control} value={choice} disabled={busy}
+            <select aria-label="Reviewed shape" className={control} value={choice} disabled={working}
               onChange={e=>setChoice(e.target.value as ChartRuleChoice|'')}>
               <option value="">Choose the two moves…</option>
               <option value="rising">Up, then up</option><option value="falling">Down, then down</option>
@@ -471,7 +593,7 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
           {proposed && ('clarify' in proposed
             ? <p role="status" className="mt-2 text-amber-200">{proposed.clarify}</p>
             : <><p className="mt-2">{proposed.summary}</p>
-              <button type="button" disabled={busy} onClick={()=>onDraft(proposed.candidate,proposed.summary)}
+              <button type="button" disabled={working} onClick={()=>onDraft(proposed.candidate,proposed.summary)}
                 className="mt-2 rounded-lg border border-sky-200/30 px-3 py-2 text-sky-200">Prepare editable draft</button></>)}
         </details>
       )}
@@ -479,7 +601,7 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
         {comparedRuns.error&&<p role="status" className="text-amber-200">{comparedRuns.error}</p>}
         {comparedRuns.rows&&<>
           <h3 className="font-semibold">Loaded observed runs only</h3>
-          <p className="text-xs text-neutral-300"><span className="text-sky-300">Your shape</span> · <span className="text-amber-300">Observed daily closes</span> · Each run uses its own last {bars} sessions.</p>
+          <p className="text-xs text-neutral-300"><span className="text-sky-300">Your shape (solid)</span> · <span className="text-amber-300">Observed daily closes (dashed)</span> · Each run uses its own last {bars} sessions.</p>
           {comparedRuns.rows.map((row,i)=><article key={row.id} aria-label={'Run '+(i+1)+' shape '+row.ticker} className="space-y-2 rounded-xl border border-white/10 p-3">
             <div className="flex flex-wrap justify-between gap-2"><strong>Run {i+1} · {row.exchange}:{row.ticker}</strong><span className="font-mono">{row.score.toFixed(1)}/100</span></div>
             <Shape trace={comparedRuns.query} other={row.trace}/>
@@ -490,10 +612,10 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
         <button type="button" onClick={close} className="w-full rounded-xl border border-white/10 py-2">Return to chat</button>
       </div>}
       {busy&&<p role="status" className="text-xs text-neutral-300">{simulated&&pending.current?'Comparing 2,051 simulated instruments locally…':'Working locally…'}</p>}
-      {result&&<div ref={results} className="scroll-mt-16 space-y-3" aria-label="Chart comparisons">
+      {result&&<div ref={results} className="chart-results scroll-mt-16 space-y-3" aria-label="Chart comparisons">
         <h3 className="text-sm font-semibold">Closest generated shapes</h3>
         <p className="text-xs text-amber-200">{generatedBasket(result.universe)}</p>
-        <p className="text-xs text-sky-200">{result.events?'Event simulation':result.simulation?'Simulation · '+result.requestedAsOf:result.universe.replaceAll('_',' ')} · {result.window} {chartPeriod[result.interval]} closes · {result.interval}</p>
+        <p className="text-xs text-sky-200">{result.events?'Event simulation':result.simulation?'Simulation · '+result.requestedAsOf:basketTitle(result.universe)} · {result.window} {chartPeriod[result.interval]} closes · {result.interval}</p>
         {result.events&&<EventReportCard data={result.events} date={result.requestedAsOf!}/>}
         {result.simulation?.revisionProof&&<div className="rounded-lg border border-sky-200/20 p-2 text-xs text-sky-100">
           <strong>Known through {result.simulation.revisionProof.asKnownOn}</strong>
@@ -505,23 +627,33 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
           {' '}{result.simulation.reasons.stale} stale, {result.simulation.reasons.interval} non-daily. No substitutions.
         </p>}
         <p className="text-xs leading-5 text-neutral-300">{result.coverage.evaluated} of {result.coverage.requested} instruments compared{result.latestThrough?' through '+result.latestThrough:''}. {result.coverage.unavailable} unavailable, {result.coverage.skippedBudget} outside the limit.</p>
+        {result.family&&<div className="chart-family" aria-label="Setup coverage">
+          <strong>{result.family.name} · {result.family.matching} of {result.coverage.evaluated} agree</strong>
+          <p>Local AI and shape checked before ranking · {result.family.excluded} different or unclear.
+            {' '}Showing {result.matches.length} of {result.family.matching} in this family.</p>
+        </div>}
         {result.condition&&<div className="rounded-lg bg-sky-200/5 p-3 text-xs leading-5">
           <p className="font-medium text-sky-200">{conditionLabel(result.condition)} · shape ≥ {result.minScore}/100</p>
           <p>{result.coverage.qualified} qualified · {result.coverage.conditionMiss} missed the study rule · {result.coverage.belowScore} met the rule but missed the shape minimum.</p>
           <p>One confirmed filter on completed {result.interval} closes. The minimum uses the displayed score. Other labels are not filters.</p>
         </div>}
-        {!result.matches.length&&<p role="status">{result.coverage.evaluated?'No evaluated instrument met both requirements.':'No comparable windows or sufficient indicator history for the cutoff.'}</p>}
-        <p className="text-xs"><span className="text-sky-300">Your shape</span> · <span className="text-amber-300">Generated {chartPeriod[result.interval]} closes</span> · Similarity, not probability</p>
-        {!result.condition&&result.matches.length>0&&<p className="text-xs text-neutral-300">Ranked by proximity only, with no minimum score. Even the closest shape may be dissimilar.</p>}
-        {result.matches.map(row=><article key={row.symbolId} aria-label={'Shape match '+row.ticker} className="rounded-xl border border-white/10 p-3">
+        {!result.matches.length&&<p role="status">{!result.coverage.evaluated?'No comparable windows or sufficient indicator history for the cutoff.':result.family?
+          'No confirmed setup in the windows checked. Untick “Match the same setup” for the closest shapes, even if the family differs.':
+          'No evaluated instrument met both requirements.'}</p>}
+        <p className="text-xs"><span className="text-sky-300">Your shape (solid)</span> · <span className="text-amber-300">Generated {chartPeriod[result.interval]} closes (dashed)</span> · Similarity, not probability</p>
+        {!result.condition&&!result.family&&result.matches.length>0&&<p className="text-xs text-neutral-300">Ranked by proximity only, with no minimum score. Even the closest shape may be dissimilar.</p>}
+        <ChartMatches filtered={!!result.family} query={result.trace} matches={result.matches}>
+        {result.matches.map(row=><article key={row.symbolId} aria-label={'Shape match '+row.ticker} className="chart-match">
           <div className="mb-2 flex justify-between gap-2"><strong>{row.ticker}</strong><span className="font-mono">{row.score.toFixed(1)}/100</span></div>
           <Shape trace={result.trace} other={row.trace}/>
+          <p>{chartSetup(row.trace).label}</p>
           {result.condition&&row.ruleEvidence&&<p className="text-xs text-sky-200">Close {row.ruleEvidence.close.toFixed(4)} · {result.condition.indicator}({result.condition.period}) {row.ruleEvidence.value.toFixed(4)} · {row.ruleEvidence.historyBars} complete closes · compared before rounding</p>}
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-neutral-400">{row.start} to {row.through}</span>
             {!result.simulation&&!result.events&&<button type="button" onClick={()=>onReview(row.symbolId,row.through)} className="text-sky-200 underline">{interval==='1D'?'Review on ':'Review daily strategy on '}{row.ticker}</button>}
           </div>
         </article>)}
+        </ChartMatches>
         <details className="text-xs text-neutral-300"><summary>Scoring and source</summary>
           {result.events&&<p className="mt-2 break-all">Synthetic fixture · SHA-256 {result.events.checksum}</p>}
           {result.simulation&&<p className="mt-2 break-all">Synthetic fixture · SHA-256 {result.simulation.checksum}</p>}
@@ -531,6 +663,24 @@ function Matcher({requestedInterval,simulationLab,historyLab,eventsLab,sessionLa
       </div>}
       </>}
       </>}
+      </>}
+      {archive&&!blocked&&<>
+        {!chosen&&<button type="button" className="chart-secondary" disabled={working}
+          onClick={()=>{setChosen(true);setRequested(undefined);setInterval('1D');}}>Use daily closes</button>}
+        <label className="chart-window">Daily sessions
+          <select aria-label={interval==='1D'?'Daily sessions':interval==='1W'?'Complete weeks':'Complete months'} className={control} disabled={working||!chosen} value={bars} onChange={e=>{setBars(e.target.value);reset();}}>
+            <option value="">Choose window…</option>{chartWindows('1D').map(n=><option key={n} value={n}>{n} daily bars</option>)}
+          </select>
+        </label>
+        {mismatch&&<p role="alert">The selected window differs from the detected candle count. Crop or draw the intended shape.</p>}
+        {trace&&bars&&chosen&&!mismatch&&<ChartArchive key={bars+':'+trace.values.join(',')}
+          trace={trace.values} sessions={Number(bars)} preferred={replaced?undefined:plan.fileGroup}
+          onBusyChange={setFileBusy} onFinish={setArchiveReport} onClose={close}
+          shape={(a,b)=><Shape trace={a} other={b}/>}/>}
+      </>}
     </section>
-  </dialog>;
+  </>;
+  if(inline)return <section aria-label="Chart review" className="chat-chart-inline chart-review">{body}</section>;
+  return <dialog ref={modal} onCancel={e=>{e.preventDefault();close();}} aria-label="Find a similar chart"
+    className="chart-review chart-dialog">{body}</dialog>;
 }

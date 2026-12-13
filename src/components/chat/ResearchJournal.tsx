@@ -38,6 +38,7 @@ function RecordCard({row:r}:{row:JournalRecord}){
 /** Render once in the dock. Store only allowlisted outputs after React has shown
  * them; locking, restoring chat text, or re-rendering is not a new artifact. */
 export function ResearchJournal({enabled,...props}:Props){
+  const countId = React.useId();
   const [records,setRecords]=useState<JournalRecord[]>([]);
   const [problem,setProblem]=useState('');
   const [filter,setFilter]=useState('');
@@ -100,10 +101,11 @@ export function ResearchJournal({enabled,...props}:Props){
     groups.get(title)!.push(row);
   }
   return <>
-    <button type="button" aria-label="Research journal" onClick={()=>open('')}
-      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200/20 bg-emerald-200/5 px-2 py-1 text-xs text-emerald-200">
-      <BookOpen size={13}/><span aria-live="polite">Journal · {records.length >= JOURNAL_LIMIT ? 'Full' : records.length+' saved'}</span>
+    <button type="button" aria-label="Research journal" aria-describedby={countId} onClick={()=>open('')}
+      className="chat-action chat-journal" title={'Research journal · ' + records.length + ' saved'}>
+      <BookOpen size={16} aria-hidden="true"/><span>Journal</span>
     </button>
+    <span className="sr-only" id={countId} aria-live="polite">Journal · {records.length >= JOURNAL_LIMIT ? 'Full' : records.length+' saved'}</span>
     {problem&&<span role="status" className="text-xs text-amber-200">{problem}</span>}
     <dialog ref={modal} aria-label="Research journal" onKeyDown={e=>e.stopPropagation()}
       className="m-auto max-h-[85dvh] w-[min(92vw,38rem)] overflow-y-auto rounded-2xl border border-white/10 bg-[#111719] p-0 text-neutral-100 shadow-xl backdrop:bg-black/70">

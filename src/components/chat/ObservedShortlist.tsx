@@ -1,3 +1,4 @@
+import {revealChartResult} from '../../client/chartScroll';
 import React, {useEffect,useRef,useState} from 'react';
 import {z} from 'zod';
 import type {SymbolMeta} from '../../shared/strategy/types';
@@ -9,27 +10,33 @@ type Props = {
   sessions: number;
   initialTickers?: string;
   onReview:(symbolId:number,through:string)=>void;
+  onBusyChange?:(busy:boolean)=>void;
+  onSummary?:(summary?:string)=>void;
 };
 type Selection = {tickers:string[];ids:string[];through?:string};
 
 function Overlay({shape,closes}:{shape:number[];closes:number[]}) {
   const line=(values:number[])=>values.map((v,i)=>[2+156*i/(values.length-1),38-36*v].join(',')).join(' ');
   return <svg viewBox="0 0 160 40" className="h-12 w-full" preserveAspectRatio="none" aria-label="Trace and closing prices">
-    <polyline points={line(shape)} fill="none" stroke="#7dd3fc" strokeWidth="1.7" vectorEffect="non-scaling-stroke"/>
-    <polyline points={line(closes)} fill="none" stroke="#fbbf24" strokeWidth="1.6" vectorEffect="non-scaling-stroke"/>
+    <polyline points={line(shape)} fill="none" stroke="#067563" strokeWidth="1.7" vectorEffect="non-scaling-stroke"/>
+    <polyline points={line(closes)} fill="none" stroke="#c34420" strokeDasharray="5 2" strokeWidth="1.6" vectorEffect="non-scaling-stroke"/>
   </svg>;
 }
 
 /** Only an explicit confirmation starts reads. Selecting a chart, typing,
  * previewing, navigating or receiving a model answer cannot start requests. */
-export function ObservedShortlist({symbols,shape,sessions,initialTickers,onReview}:Props) {
+export function ObservedShortlist({symbols,shape,sessions,initialTickers,onReview,onBusyChange,onSummary}:Props) {
   const [input,setInput]=useState(initialTickers??''), [date,setDate]=useState('');
   const [review,setReview]=useState<Selection>();
   const [message,setMessage]=useState(''), [busy,setBusy]=useState(false);
   const [report,setReport]=useState<ObservedShortlistResult>();
   const active=useRef<AbortController|null>(null), output=useRef<HTMLDivElement>(null);
   useEffect(()=>()=>{ active.current?.abort(); active.current=null; },[]);
-  useEffect(()=>{if(report || review)output.current?.scrollIntoView({block:'nearest'});},[report,review]);
+  useEffect(()=>{if(report || review)revealChartResult(output.current);},[report,review]);
+  useEffect(()=>{onBusyChange?.(busy);},[busy,onBusyChange]);
+  useEffect(()=>{onSummary?.(report?'Selected stocks only. Compared '+report.coverage.evaluated+' of '+
+    report.coverage.requested+' over '+sessions+' daily closes. Not a market-wide search.':undefined);},[report,sessions,onSummary]);
+  useEffect(()=>()=>{onBusyChange?.(false);onSummary?.(undefined);},[onBusyChange,onSummary]);
   const reset=()=>{
     active.current?.abort();active.current=null;
     setBusy(false);setReview(undefined);setReport(undefined);setMessage('');

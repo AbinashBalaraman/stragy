@@ -1,0 +1,201 @@
+/* Shared light surfaces. Preserve dark data-viz islands with .ink-surface.
+   Both fonts are built into the app: opening the workspace makes no font request off-origin. */
+@font-face{font-family:Manrope;src:url('./fonts/manrope.woff2') format('woff2');font-style:normal;font-weight:200 800;font-display:swap}
+@font-face{font-family:'IBM Plex Mono';src:url('./fonts/plex-mono.woff2') format('woff2');font-style:normal;font-weight:500;font-display:swap}
+:root{
+  --desk-bg:#f5f6f8; --desk-panel:#fff; --desk-rail:#fff; --desk-hover:#e9edf2; --desk-line:#dce1e7;
+  --desk-type:#17202d; --desk-muted:#556274; --desk-soft:#38475a; --desk-amber:#815211;
+  --desk-signal:#bb3f1c; --desk-secondary:#245081;
+  --desk-sans:Manrope,system-ui,sans-serif; --desk-mono:'IBM Plex Mono',ui-monospace,monospace;
+  --studio-ink:#142338; --studio-cta:#c34420; --studio-cta-hover:#a93715; --studio-positive:#067563;
+  --studio-red:#ab3048; --studio-rule:#c9d1dc; --studio-dust:#eef1f5; --studio-peach:#fff1e9;
+  --bg:var(--desk-bg); --ink:var(--desk-type); --accent:var(--studio-cta);
+  --panel:#fff; --panel-card:#fff; --panel-inner:#f5f6f8; --border:var(--desk-line);
+  --font-mono:var(--desk-mono); --font-inter:var(--desk-sans); --font-syne:var(--desk-sans);
+  color-scheme:light;
+}
+body.studio-body{background:var(--desk-bg);color:var(--desk-type);font-family:var(--desk-sans)}
+.stragy-shell *{scrollbar-color:#bcc6d1 transparent}
+.stragy-shell ::selection{color:#142338;background:#ffdbc5}
+.stragy-shell :focus-visible{outline:3px solid #246aba;outline-offset:2px}
+.stragy-shell button:disabled{cursor:not-allowed}
+.stragy-shell :is(.font-syne,.font-inter){font-family:var(--desk-sans)}
+.stragy-shell :is(.font-mono,.font-jetbrains){font-family:var(--desk-mono)}
+.stragy-shell :is(button,summary,label,select){-webkit-tap-highlight-color:transparent}
+.stragy-shell :is(input,textarea,select){accent-color:var(--studio-cta)}
+.stragy-shell input::placeholder,.stragy-shell textarea::placeholder{color:#687689;opacity:1}
+.stragy-shell :where(input,textarea,select):focus-visible{outline:2px solid #246aba;outline-offset:1px}
+.stragy-shell :is(.desk-skip,.btn-primary-mint){background:var(--studio-cta);color:white;font-weight:700}
+.stragy-shell .btn-primary-mint:hover:enabled{background:var(--studio-cta-hover);box-shadow:none;color:white}
+.desk-content>[role=alert]{background:#fff0ec;border-block:1px solid #ebc6bd;color:#8a2b16}
+.desk-content>.instrument-warning{background:#fff6e2;color:#724706;border-color:#edcb8d}
+.desk-content>.instrument-warning button{background:#724706;color:#fff}
+.studio-mast{flex:none;background:var(--studio-ink);color:#fff}
+.studio-bar,.studio-status{display:flex;align-items:center;width:min(100%,1440px);margin:auto;padding-inline:clamp(16px,3.4vw,52px)}
+.studio-bar{height:66px;gap:clamp(20px,3.2vw,48px)}
+.studio-bar :focus-visible{outline-color:#ffb289}
+.studio-brand,.studio-tools,.studio-nav,.studio-nav button,.studio-tools>button,.studio-assurance,.studio-disclosure{display:flex;align-items:center}
+.studio-brand{flex:none;color:#fff}
+.studio-brand .desk-brand{font-size:25px;letter-spacing:-.05em;font-weight:800;gap:9px}
+.studio-nav{height:100%;gap:clamp(4px,.6vw,10px)}
+.studio-nav button{position:relative;gap:8px;white-space:nowrap;height:100%;font-size:14px;color:#c5cfdd;font-weight:600;padding:0 clamp(11px,1.3vw,21px)}
+.studio-nav button svg{stroke-width:1.85}
+.studio-bar .studio-nav button:hover{background:#ffffff0a;color:white}
+.studio-bar .studio-nav button[aria-current]{color:#fff;background:linear-gradient(to bottom,transparent,#ffffff0c);font-weight:750}
+.studio-bar .studio-nav button[aria-current]::after{position:absolute;content:'';inset:auto 9px 0;height:3px;background:#ff8552;border-radius:12px 12px 0 0}
+.studio-bar .studio-nav button[aria-current] svg,.studio-bar .studio-nav button[data-page=chat] svg{color:#ff966d}
+.studio-tools{margin-left:auto;gap:7px}
+.studio-tools>button{gap:6px;min-height:36px;justify-content:center;padding:0 9px;border-radius:8px;color:#f0f3f8;font-size:13px;font-weight:680;white-space:nowrap}
+.studio-tools>button:hover{background:#ffffff16}
+.studio-tools .desk-source{margin-right:10px;color:#a5e5d8;font-size:12px;white-space:nowrap;font-weight:600}
+.studio-tools .desk-source[data-mode=demo]{color:#ffcf91}
+.studio-tools .desk-source[data-mode=unknown]{color:#e5eaf2}
+.studio-tools .desk-source .desk-wide{display:none}.studio-tools .desk-source .desk-small{display:inline}
+.studio-tools .studio-new{border:1px solid #526176;padding:0 11px}
+.studio-recent b{font:500 11px/1 var(--desk-mono);background:#35465b;padding:4px;border-radius:5px}
+.studio-tools .studio-focus{border-radius:5px;min-height:28px;border:1px solid #526176}
+.studio-menu{display:none}
+.studio-foot{background:white;flex:none;border-top:1px solid var(--desk-line)}
+.studio-status{gap:22px;min-height:37px;font-size:11.5px;line-height:1.4;color:var(--desk-muted)}
+.studio-status .desk-save{margin-left:auto}
+.studio-status .desk-save>div{font-size:11.5px;line-height:1.45}
+.studio-assurance,.studio-disclosure{gap:7px}
+.studio-assurance{white-space:nowrap}
+.studio-disclosure .desk-source{font-size:11.5px;color:var(--studio-positive);font-weight:700}
+.studio-status .desk-source[data-mode=demo]{color:#825013}
+.studio-status .desk-source[data-mode=unknown]{color:var(--desk-muted)}
+.studio-disclosure p{font-weight:500}
+.stragy-shell .desk-mobile-tabs{background:#fff;box-shadow:0 -3px 15px #21344807}
+.stragy-shell .desk-mobile-tabs button{font-weight:650;min-height:53px;gap:4px}
+.stragy-shell .desk-mobile-tabs button[aria-current]{background:var(--studio-peach);color:#ad3719}
+.stragy-shell .desk-drawer-panel{padding-inline:16px}
+.desk-drawer-panel .studio-nav{height:auto;align-items:stretch;flex-direction:column}
+.desk-drawer-panel .studio-nav button{color:var(--desk-soft);border-radius:10px;min-height:48px;gap:13px;padding:0 14px;font-size:15px}
+.desk-drawer-panel .studio-nav .desk-new{background:var(--studio-cta);color:#fff;margin-bottom:8px}
+.desk-drawer-panel .studio-nav button[aria-current]{background:var(--studio-peach);color:var(--studio-cta-hover)}
+.desk-drawer-panel .studio-status{display:grid;gap:12px;padding:32px 10px 12px;margin:auto 0 0;font-size:13px}
+.desk-drawer-panel .studio-status .desk-save{margin:0}
+.desk-drawer-panel .studio-disclosure{flex-direction:column;align-items:flex-start}
+@media (max-width:1280px){.studio-bar{gap:20px;padding-inline:22px}.studio-bar .studio-nav button{padding-inline:12px}.studio-bar .studio-nav{gap:2px}.studio-tools .desk-source{margin-right:1px}.studio-tools>button{padding-inline:7px}.studio-tools{gap:3px}.studio-disclosure p{max-width:420px}.studio-status{gap:14px;padding-block:4px}.studio-tools .studio-new span{display:none}}
+@media (min-width:1024px) and (max-width:1120px){.studio-bar{gap:14px;padding-inline:18px}.studio-bar .studio-nav button{padding-inline:10px;font-size:13px}.studio-tools .studio-recent>span{display:none}.studio-status .studio-disclosure p{display:none}}
+@media (max-width:1023px){
+  .studio-foot,.studio-bar .studio-nav,.studio-tools .studio-focus,.studio-recent>span{display:none}
+  .studio-bar{height:54px;gap:6px;padding:0 10px 0 5px}
+  .studio-menu{display:grid;place-items:center;width:44px;height:44px;flex-shrink:0}
+  .studio-brand .desk-brand{font-size:20px;gap:6px}.studio-brand svg{width:27px;height:27px}
+  .studio-tools{gap:1px}.studio-tools>button,.studio-tools .studio-new{padding:0 6px;border:none;min-width:44px;min-height:44px}
+  .studio-recent{position:relative}.studio-recent b{position:absolute;right:0;top:0;background:#ffccaa;color:#572508;font-size:10px;padding:3px 4px}
+  .studio-tools .desk-source{font-size:11px;gap:4px}
+  .stragy-shell .desk-mobile-tabs{padding:4px 5px calc(4px + env(safe-area-inset-bottom))}
+}
+@media(max-width:355px){.studio-tools .desk-source svg{display:none}.studio-brand svg{width:23px;height:23px}.studio-brand .desk-brand{font-size:18px}}
+@media(max-height:530px){.studio-bar{height:45px}.studio-foot{display:none}}
+
+/* Map pre-existing dark utility tokens into semantic colors in the remaining
+   detail panes, leaving all chart SVGs, explicit ink islands and statuses intact. */
+:where(.desk-content) :where(.text-white,.text-neutral-50,.text-neutral-100,.text-neutral-200,[class~="text-[#ececed]"]):not(:where(.ink-surface,.ink-surface *)){color:var(--desk-type)}
+:where(.desk-content) :where(.text-neutral-300,[class*="text-[rgba(236"]):not(:where(.ink-surface,.ink-surface *)){color:var(--desk-soft)}
+:where(.desk-content) :where(.text-neutral-400,.text-neutral-500,.text-neutral-600,.text-neutral-700):not(:where(.ink-surface,.ink-surface *)){color:var(--desk-muted)}
+:where(.desk-content) :where(.text-emerald-200,.text-emerald-300,.text-emerald-400,[class~="text-[#00ffa3]"],[class*="text-emerald-200/"]):not(:where(.ink-surface,.ink-surface *)){color:var(--studio-positive)}
+:where(.desk-content) :where([class*="text-red-"],[class*="text-rose-"],[class~="text-[#ff4d4d]"]):not(:where(.ink-surface,.ink-surface *)){color:var(--studio-red)}
+:where(.desk-content) :where([class*="text-amber-"]):not(:where(.ink-surface,.ink-surface *)){color:var(--desk-amber)}
+:where(.desk-content) :where([class*="text-sky-"],[class*="text-cyan-"],[class*="text-blue-"],[class*="text-purple-"],[class*="text-[#a8c7fa]"]):not(:where(.ink-surface,.ink-surface *)){color:#224f83}
+:where(.desk-content) :where(.bg-neutral-900,.bg-neutral-950,[class~="bg-[#111113]"],[class~="bg-[#111719]"],[class~="bg-[#141417]"],[class~="bg-[#161619]"],[class~="bg-[#151517]"],[class~="bg-[#16171a]"],[class~="bg-[#171719]"],[class~="bg-[#191b1f]"],[class*="bg-[#161619]/"],[class*="bg-[#141417]/"]):not(:where(.ink-surface,.ink-surface *)){background-color:#fff}
+:where(.desk-content) :where([class~="bg-[#0c0c0e]"],[class*="bg-[#0c0c0e]/"],[class~="bg-[#1d1d21]"],[class~="bg-[#27272a]"],[class~="bg-[#1e1e21]"],[class~="bg-[#25252a]"],[class~="bg-[#242427]"],[class~="bg-[#24262c]"],[class*="bg-[#1d1d21]/"],[class*="bg-white/"],[class*="bg-black/1"],[class*="bg-black/2"],[class*="bg-black/30"]):not(:where(.ink-surface,.ink-surface *)){background-color:#f2f5f8}
+:where(.desk-content) :where([class*="border-[rgba(236"],[class*="border-white/"],[class*="border-neutral-"],[class~="border-[#1d1d21]"]):not(:where(.ink-surface,.ink-surface *)){border-color:var(--desk-line)}
+:where(.desk-content) :where([class~="bg-[#00ffa3]"],button.bg-sky-200,button.bg-purple-600):not(:where(.ink-surface,.ink-surface *)){background-color:var(--studio-ink);color:white}
+:where(.desk-content) :where([class*="bg-[#00ffa3]/"]):not(:where(.ink-surface,.ink-surface *)){background-color:#e3f5ef;border-color:#a4d6c8}
+:where(.desk-content) :where([class~="text-[9px]"],[class~="text-[10px]"],[class~="text-[11px]"]):not(:where(.ink-surface,.ink-surface *)){font-size:11.5px;line-height:1.45}
+.stragy-shell .research-thread :where(button.bg-sky-200,button.bg-sky-200:enabled:hover){background:var(--studio-ink);color:white}
+.stragy-shell .research-thread .text-neutral-500,.stragy-shell .research-composer :is(.text-neutral-500,.text-neutral-600){color:var(--desk-muted)}
+
+/* Focus-contained native dialogs; actions never masquerade as market data. */
+.stragy-shell :is(.studio-modal,.pin-dialog){
+  margin:auto;width:min(570px,94vw);padding:22px 25px 26px;max-height:86dvh;overflow:auto;overscroll-behavior:contain;
+  color:var(--desk-type);background:white;border:1px solid var(--desk-line);border-radius:18px;
+  box-shadow:0 18px 70px #11264327;font:500 14px/1.55 var(--desk-sans);text-align:left;
+}
+.stragy-shell :is(.studio-modal,.pin-dialog)::backdrop{background:#0c1c336b}
+.stragy-shell :is(.studio-modal,.pin-dialog) :focus-visible{outline-color:#246aba}
+.stragy-shell :is(.studio-modal,.pin-dialog)>header,.pin-row,.pin-save,.pin-find,.shelf-row>div,.pin-confirm{display:flex;align-items:center;gap:9px}
+.stragy-shell :is(.studio-modal,.pin-dialog)>header{justify-content:space-between;margin-bottom:9px}
+.stragy-shell :is(.studio-modal,.pin-dialog) h2{font-size:23px;font-weight:780;letter-spacing:-.04em}
+.stragy-shell :is(.studio-modal,.pin-dialog)>p,.shelf-row p{font-size:13px;color:var(--desk-muted);margin:0 0 14px;overflow-wrap:anywhere}
+.stragy-shell :is(.studio-modal,.pin-dialog) button{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--studio-rule);padding:7px 12px;min-height:38px;border-radius:8px;color:var(--desk-soft);font-size:13px;font-weight:680;white-space:normal}
+.stragy-shell :is(.studio-modal,.pin-dialog)>header button{border:0;padding:10px}
+.stragy-shell :is(.studio-modal,.pin-dialog) button:hover:enabled{background:#eef2f7}
+.stragy-shell :is(.studio-modal,.pin-dialog) button:disabled{opacity:.53}
+.stragy-shell :is(.studio-modal,.pin-dialog)>[role=status]{color:var(--studio-positive)}
+.stragy-shell :is(.studio-modal,.pin-dialog)>[role=alert]{color:var(--studio-red)}
+.pin-save{margin-bottom:18px;align-items:flex-end}.pin-save label{flex:1;min-width:0;font-weight:700;font-size:12px}
+.stragy-shell .pin-dialog .pin-save button,.stragy-shell .studio-modal .strong-action{background:var(--studio-cta);color:white;border-color:transparent;min-height:42px}
+.stragy-shell .pin-dialog .pin-save button:hover:enabled,.stragy-shell .studio-modal .strong-action:hover:enabled{background:var(--studio-cta-hover)}
+.pin-find{border-bottom:1px solid var(--desk-line);margin-bottom:14px;color:var(--desk-muted)}
+.pin-dialog input{min-width:0;width:100%;min-height:42px;font-size:14px;font-weight:500}
+.pin-save input{display:block;border:1px solid var(--studio-rule);padding:10px;border-radius:8px;margin-top:5px}
+.pin-find svg{flex:none}.pin-find small{white-space:nowrap}
+.stragy-shell .pin-dialog .pin-row{padding:10px 0;border-top:1px solid var(--desk-line)}
+.stragy-shell .pin-dialog .pin-open{display:grid;justify-content:stretch;gap:4px;flex:1;min-width:0;border:none;text-align:left;overflow-wrap:anywhere}
+.pin-open strong{font-size:14px}.pin-open small{font-size:12px;color:var(--desk-muted);font-weight:500}
+.stragy-shell .pin-dialog .pin-confirm button:last-child{background:#fff0ed;color:var(--studio-red);border-color:#f4b9b7}
+.shelf-row{padding-top:14px;border-top:1px solid var(--desk-line);margin-top:14px}
+.shelf-row>div{flex-wrap:wrap}.shelf-row h3{font-size:15px;font-weight:700;margin:6px 0;overflow-wrap:anywhere}
+.shelf-row>div:first-child{font:500 15px var(--desk-mono)}.shelf-row small{color:var(--desk-muted);font:600 12px var(--desk-sans)}
+.shelf-row b{font-weight:500;margin-left:auto}.shelf-row [data-sign=gain]{color:var(--studio-positive)}.shelf-row [data-sign=loss]{color:var(--studio-red)}
+.shelf-row>p:last-child{margin:8px 0 0}
+@media(max-width:580px){
+ .stragy-shell :is(.studio-modal,.pin-dialog){padding:15px 16px 18px}.stragy-shell :is(.studio-modal,.pin-dialog) button{min-height:44px}
+ .pin-save,.pin-confirm{display:grid}.pin-dialog input{font-size:16px}
+}
+
+.stragy-shell .pattern-read{margin:6px 0;color:#34495f}
+.stragy-shell .pattern-read summary{display:flex;align-items:center;gap:6px;width:fit-content;font-size:12px;font-weight:700;color:#1e5174}
+.stragy-shell .pattern-read summary::after{content:'+';font-size:16px}
+.stragy-shell .pattern-read[open] summary::after{content:'−'}
+.stragy-shell .pattern-read p{line-height:1.55;font-size:12px;color:var(--desk-muted)}
+
+.studio-tools .studio-recent .sr-only{display:block}
+/* Only content panes own scrolling. In particular, a focus jump must not
+   move the root document behind the desktop mast or mobile tab bar. */
+body.studio-body,body.studio-body #root{
+  margin:0;height:100vh;height:100dvh;overflow:hidden;overflow:clip;
+}
+.studio-body .stragy-shell{position:fixed;inset:0}
+.studio-body :is(.stragy-shell,.desk-frame,.desk-stage,.desk-content){overflow:clip}
+/* AI Settings uses the existing operator-only form and the same save/reset
+   actions. Give long provider names room without hiding access controls. */
+.studio-settings{color:var(--desk-type);background:var(--desk-bg)}
+.studio-settings [aria-label="AI settings"]{padding:clamp(16px,4vw,36px);gap:18px}
+.studio-settings [aria-label="AI settings"]>header{gap:15px}
+.studio-settings h1{font-size:clamp(25px,3vw,32px);letter-spacing:-.04em;line-height:1.22}
+.studio-settings [aria-label="AI settings"]>div,.studio-settings [aria-label="AI settings"]>form{
+  background:#fff;border:1px solid var(--desk-line);box-shadow:0 2px 6px #20394405;padding:clamp(16px,2vw,22px);
+}
+.studio-settings h1,.studio-settings h2,.studio-settings dd,.studio-settings li{color:var(--desk-type)}
+.studio-settings h2{font-size:18px;letter-spacing:-.02em}
+.studio-settings :is(dt,p,span){color:#46576c}
+.studio-settings :is(.text-emerald-300,[role=status]){color:#056456}
+.studio-settings :is(.text-amber-300,.text-amber-200){color:#815413}
+.studio-settings :is(dd,li,dt,span,p){overflow-wrap:anywhere;min-width:0}
+.studio-settings dl{grid-template-columns:minmax(77px,28%) minmax(0,1fr);gap:13px}
+.studio-settings dl>dd{font-weight:600}
+.studio-settings :is(input:not([type=checkbox]),select){background:white;color:#1b2d47;min-width:0;max-width:100%;min-height:44px;border:1px solid #a8b8ce}
+.studio-settings button{background:#fff;color:#23344a;border:1px solid #b5c2d3;min-height:44px;flex:none;font-weight:650}
+.studio-settings button[type=submit]{background:var(--studio-cta);border-color:transparent;color:white}
+.studio-settings button:disabled{opacity:.55}
+.studio-settings button:enabled:hover{box-shadow:0 1px 4px #23344a33}
+.studio-settings [role=alert]{background:#fff1eb;border:1px solid #f5beac;color:#972a10}
+.studio-settings [role=status]{background:#e6f7f2;border:1px solid #9dcfc2}
+@media(min-width:1024px) and (max-width:1199px){
+ .studio-bar .studio-nav button[data-page=settings]{font-size:0;gap:0;padding-inline:8px}
+ .studio-bar .studio-nav button{padding-inline:8px}
+}
+@media(max-width:1023px){
+ .stragy-shell .desk-mobile-tabs{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .stragy-shell .desk-mobile-tabs button{padding-inline:1px;min-width:0}
+ .studio-settings :is(input:not([type=checkbox]),select){font-size:16px}
+}
+@media(max-width:390px){
+ .studio-settings [aria-label="AI settings"]>header{flex-wrap:wrap}
+ .studio-settings button{white-space:normal;flex-shrink:1}
+}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useLayoutEffect } from 'react';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -49,6 +49,20 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
   activeUniverseLabel = 'Selected universe',
   totalAssetsCount
 }) => {
+  // Native modal behavior keeps keyboard navigation and focus return inside the
+  // calendar on the web, including when it was opened from a chat command.
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    if (!isOpen || !node) return;
+    if (typeof node.showModal === 'function') node.showModal();
+    else node.open = true;
+    return () => {
+      if (node.open && typeof node.close === 'function') node.close();
+      else node.open = false;
+    };
+  }, [isOpen]);
+
   // Earliest and latest dates available
   const oldestTradingDate = useMemo(() => {
     return availableDates[availableDates.length - 1]?.date || '';
@@ -113,7 +127,7 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
   // Sync state when opened
   useEffect(() => {
     if (isOpen) {
-      const active = selectedDate || availableDates[0]?.date || '';
+      const active = selectedDate || latestTradingDate || '';
       setTempSelectedDate(active);
       if (active) {
         const [y, m] = active.split('-').map(Number);
@@ -130,7 +144,7 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
       }
       setSnapNotice(null);
     }
-  }, [isOpen, selectedDate, availableDates, latestTradingDate]);
+  }, [isOpen, selectedDate, latestTradingDate]);
 
   // Set of valid trading dates strings for quick lookup
   const tradingDateSet = useMemo(() => {
@@ -251,7 +265,7 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
     onClose();
   };
 
-  // Reset to current latest live session
+  // Reset to latest available session
   const handleResetToLatest = () => {
     if (!latestTradingDate) return;
     setTempSelectedDate(latestTradingDate);
@@ -274,7 +288,8 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
   const firstDayIndex = getFirstDayOfMonth(viewYear, viewMonth);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-[#141417] backdrop-blur-md animate-in fade-in duration-200">
+    <dialog className="scan-calendar" ref={dialog} aria-label="Available Data Session Calendar"
+      onCancel={event => { event.preventDefault(); onClose(); }}>
       <div className="bg-[#161619] border border-[rgba(236,236,237,0.12)]/80 rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
         <div className="px-4 sm:px-6 py-4 border-b border-[rgba(236,236,237,0.08)] flex items-center justify-between bg-[#141417]">
@@ -285,9 +300,7 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
             <div>
               <h2 className="text-base sm:text-lg font-bold text-white tracking-tight flex items-center gap-2">
                 <span>Available Data Session Calendar</span>
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 font-mono font-semibold border border-cyan-500/30">
-                  Dataset session dates
-                </span>
+
               </h2>
               <p className="text-xs text-neutral-400">
                 Dates reflect available data, not a verified exchange holiday calendar.
@@ -319,14 +332,15 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
                 type="button"
                 onClick={() => handlePresetSelect('LATEST')}
                 disabled={!latestTradingDate}
+                aria-pressed={tempSelectedDate === latestTradingDate}
                 className={`px-2.5 py-1.5 rounded-lg border text-left font-medium transition-all flex items-center justify-between ${
                   tempSelectedDate === latestTradingDate
-                    ? 'bg-amber-500 text-[#0c0c0e] font-bold border-amber-400 shadow-sm'
+                    ? 'scan-selected-preset'
                     : 'bg-[#141417] text-neutral-300 hover:bg-[#1d1d21] border-[rgba(236,236,237,0.08)]'
                 }`}
               >
                 <span>Latest session</span>
-                <span className="text-[10px] opacity-80 font-mono">{latestTradingDate ? new Date(latestTradingDate + 'T00:00:00Z').toLocaleDateString('en-GB', {day:'2-digit',month:'short',timeZone:'UTC'}) : 'Unavailable'}</span>
+                <span className="text-[10px] font-mono">{latestTradingDate ? new Date(latestTradingDate + 'T00:00:00Z').toLocaleDateString('en-GB', {day:'2-digit',month:'short',timeZone:'UTC'}) : 'Unavailable'}</span>
               </button>
 
               <button
@@ -404,7 +418,7 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
           {/* Calendar Grid Box */}
           <div className="bg-[#141417]/90 border border-[rgba(236,236,237,0.08)] rounded-xl p-4 space-y-3">
             {/* Month & Year Navigation Header */}
-            <div className="flex items-center justify-between">
+            <div className="scan-month-nav">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -417,7 +431,7 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
                 </button>
                 <div className="flex items-center gap-2">
                   <select
-                    value={viewMonth}
+                    aria-label="Calendar month" value={viewMonth}
                     onChange={(e) => setViewMonth(parseInt(e.target.value, 10))}
                     className="bg-[#161619] border border-[rgba(236,236,237,0.12)] text-white font-bold text-xs rounded-lg px-2.5 py-1 focus:outline-none focus:border-cyan-500 cursor-pointer"
                   >
@@ -432,7 +446,7 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
                   </select>
 
                   <select
-                    value={viewYear}
+                    aria-label="Calendar year" value={viewYear}
                     onChange={(e) => setViewYear(parseInt(e.target.value, 10))}
                     className="bg-[#161619] border border-[rgba(236,236,237,0.12)] text-white font-bold text-xs rounded-lg px-2.5 py-1 focus:outline-none focus:border-cyan-500 cursor-pointer font-mono"
                   >
@@ -452,9 +466,9 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
 
               {/* Direct HTML5 Date input */}
               <div className="flex items-center gap-1.5 text-xs">
-                <span className="text-neutral-400 text-[11px] hidden sm:inline">Direct Input:</span>
+                <span className="text-neutral-400">Go to date</span>
                 <input
-                  type="date"
+                  type="date" aria-label="Calendar date"
                   value={tempSelectedDate || latestTradingDate}
                   min={oldestTradingDate}
                   max={latestTradingDate}
@@ -498,14 +512,14 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
                 const isSelected = tempSelectedDate === dateStr;
                 const isLatest = dateStr === latestTradingDate;
                 const isTradingDay = tradingDateSet.has(dateStr);
-                const dayOfWeek = new Date(viewYear, viewMonth, dayNum).getDay();
-                const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
                 const isFuture = dateStr > latestTradingDate;
 
                 return (
                   <button
                     key={dateStr}
                     type="button"
+                    aria-pressed={isSelected}
+                    aria-label={dayNum + ' ' + MONTH_NAMES[viewMonth] + ' ' + viewYear + (isTradingDay ? ', data session' : ', no observation')}
                     onClick={() => handleDayClick(dayNum)}
                     disabled={!latestTradingDate || isFuture || dateStr < oldestTradingDate}
                     title={`${dateStr}: ${
@@ -519,23 +533,18 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
                     }`}
                     className={`h-9 rounded-lg text-xs font-semibold flex flex-col items-center justify-center relative transition-all ${
                       isSelected
-                        ? 'bg-cyan-500 text-[#0c0c0e] font-black ring-2 ring-cyan-400 ring-offset-2 ring-offset-[#0c0c0e] shadow-md scale-[1.03]'
+                        ? 'scan-selected-day'
                         : isLatest
                         ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30'
                         : isTradingDay
                         ? 'bg-[#161619] text-neutral-200 hover:bg-[#1d1d21] hover:text-white border border-[rgba(236,236,237,0.08)] hover:border-cyan-500/40'
-                        : isWeekend
-                        ? 'bg-[#141417] text-neutral-500 border border-[#161619] opacity-60 hover:opacity-100 hover:bg-[#161619]'
-                        : 'bg-[#141417] text-neutral-500 opacity-40'
+                        : 'scan-unobserved-day'
                     } ${isFuture ? 'opacity-20 cursor-not-allowed' : 'cursor-pointer'}`}
                   >
                     <span>{dayNum}</span>
                     {/* Small status indicator dot */}
                     {isTradingDay && !isSelected && (
                       <span className={`w-1 h-1 rounded-full ${isLatest ? 'bg-amber-400' : 'bg-emerald-400'}`} />
-                    )}
-                    {isWeekend && !isSelected && (
-                      <span className="text-[7px] text-neutral-500 leading-none">wknd</span>
                     )}
                   </button>
                 );
@@ -554,7 +563,7 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
                   <span>Latest available session</span>
                 </div>
                 <div className="flex items-center gap-1">
-                  <span className="w-2 h-2 rounded bg-cyan-500" />
+                  <span className="w-2 h-2 rounded scan-selected-day" />
                   <span>Selected Date</span>
                 </div>
               </div>
@@ -575,7 +584,7 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-2">
                 <div className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse" />
-                <span className="text-xs font-bold text-neutral-300">Target Session For API Scan:</span>
+                <span className="text-xs font-bold text-neutral-300">Selected session:</span>
               </div>
               <span
                 className={`text-[11px] px-2 py-0.5 rounded font-mono font-bold ${
@@ -615,7 +624,7 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#161619] hover:bg-[#1d1d21] text-neutral-300 hover:text-white border border-[rgba(236,236,237,0.12)] text-xs font-semibold transition-all"
           >
             <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
-            <span>Reset to Latest available session</span>
+            <span>Reset to Latest <span className="sr-only">available session</span></span>
           </button>
 
           <div className="flex items-center gap-2">
@@ -631,14 +640,14 @@ export const TradingCalendarModal: React.FC<TradingCalendarModalProps> = ({
               type="button"
               onClick={handleApply}
               disabled={!tradingDateSet.has(tempSelectedDate || latestTradingDate)}
-              className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-[#0c0c0e] font-bold text-xs shadow-lg shadow-cyan-500/20 transition-all scale-[1.02] active:scale-[0.98]"
+              className="flex items-center gap-1.5 scan-calendar-apply px-5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-[#0c0c0e] font-bold text-xs shadow-lg shadow-cyan-500/20 transition-all scale-[1.02] active:scale-[0.98]"
             >
-              <span>Apply & Fetch Data for {selectedSessionInfo.date}</span>
+              <span>Apply <span className="sr-only">&amp; Fetch Data for</span> {selectedSessionInfo.date}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

@@ -1,3 +1,4 @@
+import {revealChartResult} from '../../client/chartScroll';
 import {
   CALENDAR_SCOPE,CALENDAR_METHOD,CalendarQuery,calendarDays,calendarLabels,calendarCutoff,calendarKnown,
   calendarStamp,calendarTime,calendarResult,calendarReceipt,calendarLines,scheduleLines,type CalendarReport,
@@ -49,7 +50,7 @@ export function SessionMatcher({calendarLab,interval,trace,detected,busy,setBusy
   useEffect(()=>()=>{pending.current?.abort();},[]);
   useEffect(()=>{
     if(!result)return;
-    results.current?.scrollIntoView({block:'start'});
+    revealChartResult(results.current);
     onSummary(summary(result));
     if(!onJournal||!result.coverage.evaluated||journalled.current===result)return;
     journalled.current=result;

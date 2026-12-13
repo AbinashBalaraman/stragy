@@ -65,6 +65,7 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
   const [highlightedIndex, setHighlightedIndex] = useState(0);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listContainerRef = useRef<HTMLDivElement>(null);
 
@@ -78,16 +79,17 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't trigger if already typing in an input or textarea (unless this modal is open)
       const target = e.target as HTMLElement;
-      const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+      if (e.isComposing || e.defaultPrevented || target.closest?.('dialog[open], [role="dialog"]')) return;
+      const isInput = !!target.closest?.('input, textarea, select, [contenteditable]');
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setIsOpen(prev => !prev);
-      } else if (e.key === '/' && !isInput && !isOpen) {
+      } else if (e.key === '/' && !isInput && !isOpen && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         setIsOpen(true);
       } else if (e.key === 'Escape' && isOpen) {
-        setIsOpen(false);
+        setIsOpen(false); opener.current?.focus();
       }
     };
 
@@ -98,11 +100,12 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
   // Focus search input when modal opens
   useEffect(() => {
     if (isOpen) {
-      setTimeout(() => {
+      const timer=setTimeout(() => {
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
       }, 50);
       setHighlightedIndex(0);
+      return ()=>clearTimeout(timer);
     } else {
       setSearchQuery('');
     }
@@ -206,7 +209,7 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setHighlightedIndex(prev => Math.min(prev + 1, Math.min(filteredSymbols.length - 1, 99)));
+      setHighlightedIndex(prev => Math.max(0, Math.min(prev + 1, filteredSymbols.length - 1, 99)));
       scrollHighlightedIntoView();
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
@@ -219,7 +222,7 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      setIsOpen(false);
+      setIsOpen(false); opener.current?.focus();
     }
   };
 
@@ -232,7 +235,7 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
 
   const selectSymbol = (id: number) => {
     onSymbolChange(id);
-    setIsOpen(false);
+    setIsOpen(false); opener.current?.focus();
   };
 
   const isIndex = currentSymbol && (
@@ -244,7 +247,7 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
     <div ref={containerRef} className={`relative flex items-center gap-1.5 shrink-0 ${className}`}>
       {/* Active Symbol Display Badge & Search Launcher */}
       <button
-        id="btn-symbol-pill-trigger"
+        id="btn-symbol-pill-trigger" ref={opener}
         aria-expanded={isOpen}
         aria-controls={isOpen ? "instrument-search" : undefined}
         type="button"
@@ -325,14 +328,15 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
                 setHighlightedIndex(0);
               }}
               onKeyDown={handleKeyDown}
-              aria-label="Search instruments"
+              aria-label="Search instruments" role="combobox" aria-autocomplete="list" aria-expanded="true"
+              aria-controls="catalog-results" aria-activedescendant={filteredSymbols[highlightedIndex]?'catalog-result-'+highlightedIndex:undefined}
               placeholder="Search instruments (e.g. RELIANCE, TCS)..."
               className="w-full bg-transparent text-[#ececed] placeholder-neutral-500 text-xs sm:text-sm font-medium focus:outline-none"
             />
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
+                aria-label="Clear instrument search" onClick={() => {setSearchQuery(''); setHighlightedIndex(0); searchInputRef.current?.focus();}}
                 className="p-1 rounded text-neutral-400 hover:text-white hover:bg-white/[0.05]"
               >
                 <X className="w-3.5 h-3.5" />
@@ -340,7 +344,7 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
             )}
             <button
               type="button"
-              onClick={() => setIsOpen(false)}
+              aria-label="Close instrument search" onClick={() => {setIsOpen(false);opener.current?.focus();}}
               className="p-1 rounded text-neutral-400 hover:text-white hover:bg-white/[0.05] sm:hidden"
             >
               <X className="w-4 h-4" />
@@ -367,7 +371,7 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
               const active = selectedCategory === cat.id;
               return (
                 <button
-                  key={cat.id}
+                  key={cat.id} aria-pressed={active}
                   type="button"
                   onClick={() => {
                     setSelectedCategory(cat.id);
@@ -425,7 +429,7 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
 
           {/* Symbol Results List */}
           <div
-            ref={listContainerRef}
+            ref={listContainerRef} role="listbox" aria-label="Matching instruments" id="catalog-results"
             className="overflow-y-auto p-2 space-y-1 flex-1 max-h-[360px] divide-y divide-[rgba(236,236,237,0.04)]"
           >
             {filteredSymbols.length === 0 ? (
@@ -450,6 +454,7 @@ export const SymbolSearchSelector: React.FC<SymbolSearchSelectorProps> = ({
                 return (
                   <div
                     key={`res_sym_${sym.id}_${sym.ticker}`}
+                    id={'catalog-result-'+index} role="option" aria-selected={isSelected}
                     data-highlighted={isHighlighted ? 'true' : 'false'}
                     onClick={() => selectSymbol(sym.id)}
                     onMouseEnter={() => setHighlightedIndex(index)}

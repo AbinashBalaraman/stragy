@@ -3,6 +3,7 @@ import {SESSION_SCOPE,SESSION_METHOD,SessionReceipt,sessionLines} from '../share
 import {EVENT_SCOPE,EventEvidence,basisTitle,validEvents} from '../shared/chartEvents';
 import {SimulationEvidence,SIM_SCOPE,validRevision} from '../shared/chartSimulation';
 import { z } from 'zod';
+import {FamilyReceipt} from '../shared/patternFamily';
 import {ChartConditionSchema,conditionLabel} from '../shared/chartConditions';
 import { StrategySchema } from '../shared/strategy/schema';
 import type { SymbolMeta } from '../shared/strategy/types';
@@ -127,13 +128,15 @@ function chartItem(raw:unknown):JournalItem {
       detail:r.coverage.evaluated+'/6 evaluated · '+r.status+' · invented instruments, not live · image not saved',lines:sessionLines(r)};
   }
   const a=z.object({events:EventEvidence.optional(),simulation:SimulationEvidence.optional(),mode:z.literal('demo'),source,universe:symbol,window:count,interval:z.enum(['1D','1W','1M']).default('1D'),latestThrough:day.optional(),
-    condition:ChartConditionSchema.optional(),minScore:count.max(100).optional(),
+    family:FamilyReceipt.optional(),condition:ChartConditionSchema.optional(),minScore:count.max(100).optional(),
     status:z.enum(['complete','partial']),coverage:z.object({requested:count,evaluated:count,qualified:count.optional(),filteredOut:count.optional()}),
     matches:z.array(z.object({ticker:symbol,through:day,score:amount.min(0).max(100)})).max(100)}).parse(raw);
   if(!a.coverage.evaluated||a.coverage.evaluated>a.coverage.requested||a.matches.length>a.coverage.evaluated)throw new Error('Invalid coverage');
   if(Boolean(a.condition)!==(a.minScore!==undefined)||a.condition&&(
     a.coverage.qualified===undefined||a.coverage.filteredOut===undefined||a.coverage.qualified+a.coverage.filteredOut!==a.coverage.evaluated||
     a.matches.length!==Math.min(8,a.coverage.qualified)||a.matches.some(m=>m.score<a.minScore!)))throw new Error('Invalid chart rule');
+  if(a.family && (a.condition||a.events||a.family.matching+a.family.excluded!==a.coverage.evaluated||
+     a.matches.length!==Math.min(8,a.family.matching)))throw new Error('Invalid pattern coverage');
   if((a.universe===SIM_SCOPE)!==Boolean(a.simulation))throw new Error('Invalid simulation receipt');
   const ev=a.events;
   if((a.universe===EVENT_SCOPE)!==Boolean(ev)||ev&&(a.coverage.requested!==6||a.interval!=='1D'||!a.latestThrough||
@@ -144,7 +147,8 @@ function chartItem(raw:unknown):JournalItem {
   return {kind:'Chart matches',title:(sim||ev?'Simulation · ':'')+(a.condition?'Filtered shapes · ':'Shape comparison · ')+a.window+' × '+a.interval,scope:a.universe,through:a.latestThrough,source:a.source,
     detail:a.coverage.evaluated+'/'+a.coverage.requested+' evaluated · '+a.status+' · image not saved · '+
       (sim||ev?'invented instruments, not live':'simulated basket, membership unverified'),
-    lines:[...(ev?['Prices through '+a.latestThrough+' · known through '+ev.asKnownOn+' · '+basisTitle[ev.basis],
+    lines:[...(a.family?['AI + shape: '+a.family.name+' · '+a.family.matching+' matched · '+a.family.excluded+' outside family or unclear']:[]),
+      ...(ev?['Prices through '+a.latestThrough+' · known through '+ev.asKnownOn+' · '+basisTitle[ev.basis],
       'Roster v'+ev.version+' · released '+ev.knownAt+' · simulation '+ev.checksum.slice(0,12),
       ...ev.members.map(m=>m.ticker+' · ID '+m.symbolId+(m.startTicker===m.ticker?'':' · formerly '+m.startTicker)+
         (m.status==='complete'?'':' · excluded, missing '+m.missingDates.join(', ')))]:[]),

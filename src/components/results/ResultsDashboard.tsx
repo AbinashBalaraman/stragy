@@ -2,18 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { VisitorComparisonRequest,VisitorComparisonDisplayState } from '../../client/visitorComparison';
 import type { VisitorAnalyticsRequest } from '../../client/visitorAnalytics';
 import { BacktestResponse, StrategyAST } from '../../shared/strategy/types';
+import { consolidateComparisonRuns } from '../../client/comparisonCompatibility';
 import { MetricsGrid } from './MetricsGrid';
-import { PriceChart } from './PriceChart';
-import { EquityCharts } from './EquityCharts';
+import { RunExplorer } from './RunExplorer';
 import { RunEvidence } from './RunEvidence';
 import { RunProvenance } from './RunProvenance';
 import { RobustnessView } from './RobustnessView';
 import { IndianCostWaterfall } from './IndianCostWaterfall';
 import { TradeLogTable } from './TradeLogTable';
 import { StrategyComparisonView } from './StrategyComparisonView';
-import { Activity, ShieldCheck, Receipt, List, RefreshCw, Scale } from 'lucide-react';
+import { Activity, ShieldCheck, Receipt, List, RefreshCw, Scale, ArrowRight, Play, ChartNoAxesCombined, FileText } from 'lucide-react';
 
 interface ResultsDashboardProps {
+  draftName?: string;
+  draftTicker?: string;
+  onOpenBuilder?: () => void;
   result: BacktestResponse | null;
   comparisonResults?: BacktestResponse[];
   canRun?: boolean;
@@ -38,7 +41,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = (props) => {
 };
 
 const Dashboard: React.FC<ResultsDashboardProps> = ({
-  result,
+  result, draftName, draftTicker, onOpenBuilder,
   comparisonResults = [],
   canRun = true,
   onReRun,
@@ -71,161 +74,80 @@ const Dashboard: React.FC<ResultsDashboardProps> = ({
   }, [requestId]);
 
   if (!result) {
-    return (
-      <div className="p-8 sm:p-12 text-center max-w-lg mx-auto space-y-4">
-        <div className="w-12 h-12 rounded-2xl bg-[#00ffa3]/10 border border-[#00ffa3]/30 flex items-center justify-center mx-auto text-[#00ffa3]">
-          <Activity className="w-6 h-6 animate-pulse" />
+    return <div className="insight-workspace run-empty">
+      <div className="run-empty-card">
+        <div className="ix-kicker">Backtest analytics</div>
+        <h1>How did your strategy perform?</h1>
+        <p>Run your draft to compare its net return with buying and holding the same stock over the same dates.</p>
+        <div className="run-empty-draft">
+          <span>Current draft{draftTicker ? ' · ' + draftTicker : ''}</span>
+          <strong>{draftName || 'Strategy from the Builder'}</strong>
         </div>
-        <h3 className="text-base font-bold text-[#ececed]">No Simulation Results Yet</h3>
-        <p className="text-xs text-[rgba(236,236,237,0.6)]">
-          Configure your strategy rules and parameters in the Strategy Builder, then click &quot;RUN BACKTEST&quot; to execute simulation across historical NSE bars.
-        </p>
-        <button
-          onClick={onReRun}
-          disabled={isLoading || !canRun}
-          className="btn-primary-mint"
-        >
-          Run Backtest Now
-        </button>
+        <div className="run-actions">
+          <button type="button" className="ix-action ix-primary" disabled={isLoading || !canRun} onClick={onReRun}>
+            <Play size={15} aria-hidden="true" /> Run Backtest Now
+          </button>
+          {onOpenBuilder && <button type="button" className="ix-action" onClick={onOpenBuilder}>
+            Review draft <ArrowRight size={15} aria-hidden="true" />
+          </button>}
+        </div>
+        {!canRun && <p role="status">Check your instrument in the Builder before running a test.</p>}
       </div>
-    );
+      <section className="run-empty-guide ink-surface" aria-label="What the report includes">
+        <div><ChartNoAxesCombined aria-hidden="true" /><h2>Daily performance</h2>
+          <p>Inspect equity, price and drawdown one session at a time.</p></div>
+        <div><ShieldCheck aria-hidden="true" /><h2>Rule checks</h2>
+          <p>See how often your entry conditions agreed and which inputs were missing.</p></div>
+        <div><FileText aria-hidden="true" /><h2>Trade records</h2>
+          <p>Review fills, costs and closed trades. Download the result as JSON or the trade log as CSV.</p></div>
+      </section>
+    </div>;
   }
 
-  const comparisonCount = Math.max(
-    comparisonResults.length,
-    comparisonResults.some(r => r.strategy.id === result.strategy.id) ? comparisonResults.length : comparisonResults.length + 1
-  );
+  const comparisonCount = consolidateComparisonRuns(result, comparisonResults).length;
+  const sections = [
+    ['overview', 'Overview & Charts', 'Overview', Activity],
+    ['compare', 'Multi-Strategy Matrix (' + comparisonCount + ')', 'Matrix', Scale],
+    ['robustness', 'Robustness & Monte Carlo', 'Robustness', ShieldCheck],
+    ['costs', 'NSE Cost Waterfall', 'Cost', Receipt],
+    ['trades', 'Trade Log (' + result.trades.length + ')', 'Trade log', List],
+  ] as const;
 
   return (
-    <div className="max-w-6xl mx-auto p-4 sm:p-8 space-y-6 pb-24">
-      {/* Top Title & Strategy Sub-Header matching Stragy Theme */}
-      <div className="bg-[#161619] border border-[rgba(236,236,237,0.08)] rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h2 className="font-syne font-extrabold text-xl sm:text-2xl text-[#ececed] tracking-[-0.03em]">
-              {result.strategy.name}
-            </h2>
-            <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-[rgba(0,255,163,0.1)] text-[#00ffa3] border border-[rgba(0,255,163,0.25)]">
-              {result.symbol.ticker} • {result.strategy.universe.timeframe}
-            </span>
-          </div>
-          <p className="text-xs text-[rgba(236,236,237,0.5)]">
-            Simulation executed on {result.bars.length} daily bars • Completed at {new Date(result.executedAt).toLocaleTimeString()}
-          </p>
+    <div className="insight-workspace run-workspace">
+      <header className="run-heading">
+        <div>
+          <span className="ix-kicker">Backtest report · {result.symbol.exchange} · {result.strategy.universe.timeframe}</span>
+          <h1>{result.symbol.ticker} <span>{result.strategy.name}</span></h1>
+          <p>{result.bars[0]?.date} to {result.bars.at(-1)?.date} · {result.bars.length} daily bars</p>
         </div>
-
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <button
-            onClick={() => chooseTab('compare')}
-            className="px-3.5 py-2 rounded-lg bg-[#1d1d21] hover:bg-[#141417] text-[#ececed] font-semibold text-xs border border-[rgba(236,236,237,0.08)] hover:border-[#00ffa3] transition-all flex items-center gap-1.5"
-          >
-            <Scale className="w-3.5 h-3.5 text-[#00ffa3]" />
-            <span>Compare Variations ({comparisonCount})</span>
+        <div className="run-actions">
+          <button type="button" className="ix-action" onClick={() => {
+            chooseTab('compare');
+            selectedPanel.current?.scrollIntoView?.({ block: 'start' });
+          }}>
+            <Scale size={16} aria-hidden="true" /> Compare Variations ({comparisonCount})
           </button>
-          <button
-            onClick={onReRun}
-            disabled={isLoading}
-            className="btn-primary-mint !py-2 !px-3.5 text-xs flex items-center gap-1.5"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            <span>Re-Simulate</span>
+          <button type="button" className="ix-action ix-primary" onClick={onReRun} disabled={isLoading}
+            title="Run the displayed strategy again with this evaluation window and starting capital">
+            <RefreshCw size={15} className={isLoading ? 'animate-spin' : ''} aria-hidden="true" /> Re-Simulate
           </button>
         </div>
-      </div>
-
-      <RunProvenance result={result} />
-      <RunEvidence key={result.backtestId} result={result} />
-      {/* KPI Metrics Matrix in clean #161619 theme */}
-      <MetricsGrid metrics={result.metrics} />
-
-      {/* Analytics Tabs in clean #1d1d21 bar */}
-      <div className="flex flex-wrap items-center gap-1 bg-[#1d1d21] p-1 rounded-xl border border-[rgba(236,236,237,0.08)] text-xs font-semibold">
-        <button
-          type="button"
-          aria-pressed={activeTab === 'overview'}
-          onClick={() => chooseTab('overview')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-lg transition-all ${
-            activeTab === 'overview'
-              ? 'bg-[#0c0c0e] text-[#ececed] shadow-md shadow-black/40 font-bold'
-              : 'text-[rgba(236,236,237,0.5)] hover:text-[#ececed]'
-          }`}
-        >
-          <Activity className="w-3.5 h-3.5 text-[#00ffa3]" />
-          <span>Overview & Charts</span>
-        </button>
-        <button
-          type="button"
-          aria-pressed={activeTab === 'compare'}
-          onClick={() => chooseTab('compare')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-lg transition-all ${
-            activeTab === 'compare'
-              ? 'bg-[#0c0c0e] text-[#ececed] shadow-md shadow-black/40 font-bold'
-              : 'text-[rgba(236,236,237,0.5)] hover:text-[#ececed]'
-          }`}
-        >
-          <Scale className="w-3.5 h-3.5 text-[#00ffa3]" />
-          <span>Multi-Strategy Matrix ({comparisonCount})</span>
-        </button>
-        <button
-          type="button"
-          aria-pressed={activeTab === 'robustness'}
-          onClick={() => chooseTab('robustness')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-lg transition-all ${
-            activeTab === 'robustness'
-              ? 'bg-[#0c0c0e] text-[#ececed] shadow-md shadow-black/40 font-bold'
-              : 'text-[rgba(236,236,237,0.5)] hover:text-[#ececed]'
-          }`}
-        >
-          <ShieldCheck className="w-3.5 h-3.5 text-[#00ffa3]" />
-          <span>Robustness & Monte Carlo</span>
-        </button>
-        <button
-          type="button"
-          aria-pressed={activeTab === 'costs'}
-          onClick={() => chooseTab('costs')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-lg transition-all ${
-            activeTab === 'costs'
-              ? 'bg-[#0c0c0e] text-[#ececed] shadow-md shadow-black/40 font-bold'
-              : 'text-[rgba(236,236,237,0.5)] hover:text-[#ececed]'
-          }`}
-        >
-          <Receipt className="w-3.5 h-3.5 text-[#00ffa3]" />
-          <span>NSE Cost Waterfall</span>
-        </button>
-        <button
-          type="button"
-          aria-pressed={activeTab === 'trades'}
-          onClick={() => chooseTab('trades')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-lg transition-all ${
-            activeTab === 'trades'
-              ? 'bg-[#0c0c0e] text-[#ececed] shadow-md shadow-black/40 font-bold'
-              : 'text-[rgba(236,236,237,0.5)] hover:text-[#ececed]'
-          }`}
-        >
-          <List className="w-3.5 h-3.5 text-[#00ffa3]" />
-          <span>Trade Log ({result.trades.length})</span>
-        </button>
-      </div>
-
-      {/* Tab Panels */}
-      <div ref={selectedPanel} tabIndex={-1} className="scroll-mt-4 focus:outline-none" aria-label="Backtest results panel" role="region">
-        {activeTab === 'overview' && (
-          <div className="space-y-6">
-            <PriceChart
-              bars={result.bars}
-              trades={result.trades}
-              indicators={result.strategy.indicators}
-              symbol={result.symbol}
-            />
-            <EquityCharts
-              equityCurve={result.equityCurve}
-              benchmarkLabel={result.symbol.ticker + ' buy-and-hold'}
-              benchmarkReturnPercent={result.metrics.benchmarkReturnPercent}
-              trades={result.trades}
-              initialCapital={result.metrics.initialCapital}
-            />
-          </div>
-        )}
+      </header>
+      <RunProvenance key={'source:' + result.backtestId} result={result} />
+      <MetricsGrid key={'stats:' + result.backtestId} metrics={result.metrics} />
+      <h2 className="sr-only">Report details</h2>
+      <nav className="run-tabs" aria-label="Report sections">
+        {sections.map(([tab, name, short, Icon]) =>
+          <button type="button" key={tab} aria-label={name} title={name}
+            aria-pressed={activeTab === tab} onClick={() => chooseTab(tab)}>
+            <Icon size={16} aria-hidden="true" />
+            <span className="run-tab-label">{name}</span>
+            <span className="run-tab-short">{short}</span>
+          </button>)}
+      </nav>
+      <div ref={selectedPanel} tabIndex={-1} className="run-panel" aria-label="Backtest results panel" role="region">
+        {activeTab === 'overview' && <RunExplorer key={result.backtestId} result={result} onOpenBuilder={onOpenBuilder} />}
 
         {activeTab === 'compare' && (
           <StrategyComparisonView
@@ -268,6 +190,7 @@ const Dashboard: React.FC<ResultsDashboardProps> = ({
           />
         )}
       </div>
+      <RunEvidence key={'record:' + result.backtestId} result={result} />
     </div>
   );
 };

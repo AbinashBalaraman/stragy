@@ -78,9 +78,10 @@ interface Props {
   cutoff: string;
   officialMembership: boolean;
   onRetry: () => void;
+  membershipNote?: { title: string; detail: string; compact: boolean };
 }
 
-export function ScannerStatus({ data, error, pending, strategyView, cutoff, officialMembership, onRetry }: Props) {
+export function ScannerStatus({ data, error, pending, strategyView, cutoff, officialMembership, onRetry, membershipNote }: Props) {
   const counts = data && ('coverage' in data ? data.coverage : data);
   const missing = !!counts && counts.succeeded < counts.requested;
   const none = !!counts && !counts.succeeded;
@@ -93,7 +94,7 @@ export function ScannerStatus({ data, error, pending, strategyView, cutoff, offi
     <div className="scanner-heading">
       <div>
         <h1>{strategyView ? 'Strategy matches' : 'Market scanner'}</h1>
-        <span>Session: {cutoff || 'Cutoff unavailable'}</span>
+        <span className={dates && dates.earliest === dates.latest && dates.latest === cutoff ? 'scan-same-session' : undefined}>Session: {cutoff || 'Cutoff unavailable'}</span>
       </div>
       <RetryButton key={data?.retryAt} pending={pending} onRetry={onRetry} retryAt={data?.retryAt}
         label={retry ? 'Retry ' + task : 'Reload snapshot'} />
@@ -112,7 +113,7 @@ export function ScannerStatus({ data, error, pending, strategyView, cutoff, offi
         {officialMembership && <p>NSE constituent list retrieved for {data.membership?.requested} stocks.</p>}
       </div>
       {dates && <p className="scanner-dates">
-        {describeSources(data.sourceCoverage)} · {data.mode === 'demo' ? 'Generated sessions' : data.mode === 'real' ? 'Observed sessions' : 'Sessions'}: {dates.earliest} to {dates.latest}
+        {describeSources(data.sourceCoverage)} · {data.mode === 'demo' ? 'Generated sessions' : data.mode === 'real' ? 'Observed sessions' : 'Sessions'}: {dates.earliest === dates.latest ? dates.latest : dates.earliest + ' to ' + dates.latest}
         {dates.staleSymbols > 0 && <strong> · {dates.staleSymbols} stale</strong>}
       </p>}
       <details>
@@ -123,6 +124,9 @@ export function ScannerStatus({ data, error, pending, strategyView, cutoff, offi
         {data.membership && <p>Membership source: {data.membership.source} · {data.membership.observedAt} · {data.membership.freshness}</p>}
         <p>Today’s constituents may differ from the historical list, which can bias results.</p>
       </details>
+      {membershipNote && <p className={'scan-membership' + (membershipNote.compact ? ' scan-membership-compact' : '')}>
+        <strong>{membershipNote.title}</strong> {membershipNote.detail}
+      </p>}
     </>}
   </section>;
 }

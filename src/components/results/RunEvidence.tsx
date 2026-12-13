@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Download } from 'lucide-react';
 import type { BacktestResponse } from '../../shared/strategy/types';
 import { evidenceCsv, makeRunEvidence, summarizeAccounting } from '../../client/runEvidence';
 import { formatCurrency, formatNumber } from '../../client/format';
@@ -13,13 +14,17 @@ export function RunEvidence({ result }: { result: BacktestResponse }) {
       setError('Could not export this run. The result must pass validation and accounting checks, and the browser must support local downloads. Your run is unchanged.');
     }
   }
-  return <section aria-label="Run evidence" className="space-y-3 rounded-xl border border-white/10 bg-[#171719] p-4 text-sm">
-    <h3 className="font-bold">Keep a record of this run</h3>
-    <p className="text-neutral-400">Closed-trade net P&amp;L: {formatCurrency(summary.realizedNetPnl)}. Remaining marked P&amp;L: {formatCurrency(summary.markedRemainder)}. Open quantity: {formatNumber(summary.openQuantity, 4)}.</p>
-    <p className="text-xs text-neutral-400">JSON includes this run’s strategy, source, evaluation window, diagnostics, fills and fees. CSV lists closed trades and their units. Both are local downloads, not a rerun or an export of raw provider prices.</p>
-    <div className="flex flex-wrap gap-2">{(['json','csv'] as const).map(ext =>
-      <button key={ext} type="button" onClick={() => download(ext)} className="rounded-lg border border-white/20 px-3 py-1.5">{ext === 'json' ? 'Download run JSON' : 'Download trades CSV'}</button>)}</div>
-    {error && <p role="alert" className="text-amber-300">{error}</p>}
+  return <section aria-label="Run evidence" className="ix-download">
+    <div>
+      <h3>Keep a record of this run</h3>
+      <p>Closed-trade net P&amp;L: {formatCurrency(summary.realizedNetPnl)}. Remaining marked P&amp;L: {formatCurrency(Math.abs(summary.markedRemainder) < .005 ? 0 : summary.markedRemainder)}. Open quantity: {formatNumber(summary.openQuantity, 4)}.</p>
+      <p>JSON includes the strategy, source, window, diagnostics, fills and fees. CSV lists closed trades. Neither export includes raw prices or starts another run.</p>
+    </div>
+    <div className="run-actions">{(['json','csv'] as const).map(ext =>
+      <button key={ext} type="button" onClick={() => download(ext)}>
+        <Download size={15} aria-hidden="true" />{ext === 'json' ? 'Download run JSON' : 'Download trades CSV'}
+      </button>)}</div>
+    {error && <p role="alert">{error}</p>}
   </section>;
 }
 

@@ -21,8 +21,8 @@ export const SimulationQuery=z.strictObject({
   asKnownOn:z.enum(knowledgeDays).optional(),universe:z.literal(SIM_SCOPE),interval:z.literal('1D'),asOf:z.enum(snapshots),
   window:z.union([z.literal(20),z.literal(40),z.literal(60),z.literal(120)]),
   trace:z.array(z.number().min(0).max(1)).min(16).max(128),
-  condition:ChartConditionSchema.optional(),minScore:z.number().int().min(0).max(100).optional(),
-}).refine(q=>!q.asKnownOn||q.asOf===snapshots[0]).refine(q=>Boolean(q.condition)===(q.minScore!==undefined)).refine(({trace})=>{
+  sameFamily:z.literal(true).optional(),condition:ChartConditionSchema.optional(),minScore:z.number().int().min(0).max(100).optional(),
+}).refine(q=>!q.sameFamily||!q.condition).refine(q=>!q.asKnownOn||q.asOf===snapshots[0]).refine(q=>Boolean(q.condition)===(q.minScore!==undefined)).refine(({trace})=>{
   const line=resample(trace);
   return Math.max(...trace)-Math.min(...trace)>=MIN_USER_RANGE&&Boolean(minmax(line))&&
     Math.max(...line)-Math.min(...line)>=MIN_USER_RANGE;

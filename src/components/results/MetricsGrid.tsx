@@ -1,122 +1,60 @@
 import React from 'react';
 import { formatNumber, formatCurrency } from '../../client/format';
-import {
-  TrendingUp,
-  ShieldAlert,
-  Award,
-  BarChart3,
-  Percent,
-  Activity,
-  Zap,
-  DollarSign
-} from 'lucide-react';
-import { BacktestMetrics } from '../../shared/strategy/types';
-import { FinanceTooltip } from '../common/Tooltip';
+import type { BacktestMetrics } from '../../shared/strategy/types';
 
-interface MetricsGridProps {
-  metrics: BacktestMetrics;
+function signed(value: number, unit: string) {
+  return (value > 0 ? '+' : '') + formatNumber(value, 2, unit);
+}
+function direction(value: number) {
+  return value > 0 ? 'gain' : value < 0 ? 'loss' : 'flat';
 }
 
-export const MetricsGrid: React.FC<MetricsGridProps> = ({ metrics }) => {
-  const isProfitable = metrics.netPnl >= 0;
-
-  const metricCards = [
-    {
-      label: 'Net Strategy PnL',
-      value: formatCurrency(metrics.netPnl),
-      sub: formatNumber(metrics.totalReturnPercent, 2, '% Total Return'),
-      isPositive: isProfitable,
-      icon: DollarSign,
-      tooltip: 'Net profit after executed-fill cash fees and modeled slippage. Rates may be illustrative; see the run assumptions.'
-    },
-    {
-      label: 'CAGR (Annualized)',
-      value: formatNumber(metrics.cagr, 2, '%'),
-      sub: `Instrument buy-hold: ${formatNumber(metrics.benchmarkReturnPercent, 2, '%')}`,
-      isPositive: (metrics.cagr ?? -Infinity) > 0,
-      icon: TrendingUp,
-      tooltip: 'Compound Annual Growth Rate of the strategy over the test period.'
-    },
-    {
-      label: 'Sharpe Ratio',
-      value: formatNumber(metrics.sharpeRatio),
-      sub: (metrics.sharpeRatio ?? -Infinity) >= 1.5 ? 'Historical sample' : (metrics.sharpeRatio ?? -Infinity) >= 1.0 ? 'Historical sample' : 'Historical sample',
-      isPositive: (metrics.sharpeRatio ?? -Infinity) >= 1.0,
-      icon: Activity,
-      tooltip: 'Risk-adjusted return ratio measuring excess return per unit of total risk.'
-    },
-    {
-      label: 'Max Drawdown',
-      value: formatNumber(metrics.maxDrawdownPercent, 2, '%'),
-      sub: `Peak-to-Trough: ${formatCurrency(-metrics.maxDrawdownAmount || 0)}`,
-      isPositive: metrics.maxDrawdownPercent < 15,
-      icon: ShieldAlert,
-      tooltip: 'Largest observed percentage decline from a historical equity peak.'
-    },
-    {
-      label: 'Win Rate',
-      value: formatNumber(metrics.winRate, 1, '%'),
-      sub: `${metrics.winningTrades} Wins / ${metrics.losingTrades} Losses (${metrics.totalTrades} Trades)`,
-      isPositive: (metrics.winRate ?? -Infinity) >= 50,
-      icon: Award,
-      tooltip: 'Percentage of executed trades that closed with a positive net PnL.'
-    },
-    {
-      label: 'Profit Factor',
-      value: formatNumber(metrics.profitFactor),
-      sub: `Gross Wins / Gross Losses`,
-      isPositive: (metrics.profitFactor ?? -Infinity) >= 1.5,
-      icon: Zap,
-      tooltip: 'Ratio of gross winning trades to gross losing trades.'
-    },
-    {
-      label: 'Sortino Ratio',
-      value: formatNumber(metrics.sortinoRatio),
-      sub: 'Downside Volatility Adjusted',
-      isPositive: (metrics.sortinoRatio ?? -Infinity) >= 1.5,
-      icon: BarChart3,
-      tooltip: 'Sharpe variant penalizing only harmful downside volatility.'
-    },
-    {
-      label: 'Alpha vs Instrument',
-      value: formatNumber(metrics.alpha, 2, '%'),
-      sub: `Beta: ${formatNumber(metrics.beta)}`,
-      isPositive: (metrics.alpha ?? -Infinity) > 0,
-      icon: Percent,
-      tooltip: 'Excess return generated over and above the buy-and-hold market benchmark.'
-    }
+export function MetricsGrid({ metrics: m }: { metrics: BacktestMetrics }) {
+  const relative = m.totalReturnPercent - m.benchmarkReturnPercent;
+  const flat = m.totalTrades - m.winningTrades - m.losingTrades;
+  const deeper = [
+    ['CAGR (annualized)', formatNumber(m.cagr, 2, '%'), 'Compounded annual growth over this test period.'],
+    ['Sharpe ratio', formatNumber(m.sharpeRatio), 'Excess return relative to total volatility.'],
+    ['Sortino ratio', formatNumber(m.sortinoRatio), 'Return relative to downside volatility.'],
+    ['Calmar ratio', formatNumber(m.calmarRatio), 'Annual growth relative to maximum drawdown.'],
+    ['Profit factor', formatNumber(m.profitFactor), 'Total winning net P&L divided by the size of net losses.'],
+    ['Alpha vs instrument', formatNumber(m.alpha, 2, '%'), 'Beta: ' + formatNumber(m.beta)],
+    ['Mean trade P&L', m.totalTrades ? formatCurrency(m.averageTradePnl) : 'N/A', 'For closed trades only.'],
+    ['Mean holding time', m.totalTrades ? formatNumber(m.avgHoldingBars, 1, ' bars') : 'N/A', 'For closed trades only.'],
   ];
-
-  return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-      {metricCards.map((card, idx) => {
-        const Icon = card.icon;
-        return (
-          <div
-            key={idx}
-            className="p-4 bg-[#161619] border border-[rgba(236,236,237,0.08)] rounded-2xl hover:border-[rgba(236,236,237,0.16)] transition-all space-y-2"
-          >
-            <div className="flex items-center justify-between text-xs text-[rgba(236,236,237,0.6)]">
-              <span className="font-medium flex items-center gap-1">
-                {card.label}
-                <FinanceTooltip content={card.tooltip} />
-              </span>
-              <Icon className={`w-3.5 h-3.5 ${card.isPositive ? 'text-[#00ffa3]' : 'text-neutral-500'}`} />
-            </div>
-
-            <div>
-              <div
-                className={`break-all text-lg sm:text-2xl font-extrabold font-mono tracking-tight ${
-                  card.isPositive ? 'text-[#00ffa3]' : 'text-[#ececed]'
-                }`}
-              >
-                {card.value}
-              </div>
-              <p className="text-[11px] text-[rgba(236,236,237,0.45)] font-mono truncate">{card.sub}</p>
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-};
+  return <section aria-label="Performance summary" className="run-metrics">
+    <dl className="run-kpis">
+      <div>
+        <dt>Net return</dt>
+        <dd data-direction={direction(m.totalReturnPercent)}>{signed(m.totalReturnPercent, '%')}</dd>
+        <dd className="run-context">{formatCurrency(m.netPnl)} net P&amp;L</dd>
+      </div>
+      <div>
+        <dt>Buy-and-hold</dt>
+        <dd>{signed(m.benchmarkReturnPercent, '%')}</dd>
+        <dd className="run-context">Strategy gap: {signed(relative, ' pp')}</dd>
+      </div>
+      <div>
+        <dt>Max drawdown</dt>
+        <dd>{formatNumber(m.maxDrawdownPercent, 2, '%')}</dd>
+        <dd className="run-context">{formatCurrency(m.maxDrawdownAmount)} peak to trough</dd>
+      </div>
+      <div>
+        <dt>Closed trades</dt>
+        <dd>{m.totalTrades}</dd>
+        <dd className="run-context">{m.totalTrades
+          ? m.winningTrades + ' won · ' + m.losingTrades + ' lost' + (flat > 0 ? ' · ' + flat + ' flat' : '') + ' · ' + formatNumber(m.winRate, 1, '%') + ' win rate'
+          : 'Win rate unavailable'}</dd>
+      </div>
+    </dl>
+    <details>
+      <summary>More performance metrics</summary>
+      <dl className="run-more-metrics">
+        {deeper.map(([label, value, description]) => <div key={label}>
+          <dt>{label}</dt><dd>{value}</dd><dd className="run-context">{description}</dd>
+        </div>)}
+      </dl>
+      <p>N/A means a metric was unavailable or undefined. The strategy gap is net return minus this instrument’s buy-and-hold return, in percentage points.</p>
+    </details>
+  </section>;
+}

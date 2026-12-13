@@ -60,6 +60,7 @@ export function simulateChart(raw:unknown){
     mode:r.mode,method:r.method,source:r.source,universe:r.universe,status:r.status,window,interval,requestedAsOf:asOf,
     ...(evaluated?{latestThrough:asOf}:{}),trace:r.trace,
     ...(condition?{condition,minScore}:{}),
+    ...(r.family?{family:r.family}:{}),
     coverage:{requested,attempted:requested,evaluated,unavailable,skippedBudget:0,stale:0,
       ...(condition?{qualified,filteredOut,conditionMiss,belowScore}:{})},
     simulation:{...('revisionProof' in r?{revisionProof:r.revisionProof}:{}),checksum:r.checksum,projectionChecksum:r.projectionChecksum,historyBars:r.historyBars,
