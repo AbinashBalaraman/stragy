@@ -136,10 +136,25 @@ Two rules keep it safe:
 
 What is persisted depends on storage:
 
-| `STORAGE_MODE` | Provider and model | Keys |
+| Where | Provider and model | Keys |
 |---|---|---|
-| `ephemeral` (Render default) | memory — resets on restart | memory |
-| `local-file` | `ai-settings.json` beside `STORAGE_PATH` | memory |
+| `DATABASE_URL` set (Neon or any Postgres) | `stragy_ai_settings` table — survives deploys and restarts | memory |
+| `STORAGE_MODE=local-file` | `ai-settings.json` beside `STORAGE_PATH` | memory |
+| neither (Render default) | memory — resets on restart and on the next deploy | memory |
+
+The table is created on first start:
+
+```sql
+CREATE TABLE IF NOT EXISTS stragy_ai_settings (
+  id text PRIMARY KEY, provider text NOT NULL, model text, updated_at timestamptz NOT NULL DEFAULT now()
+);
+```
+
+One row is kept (`id = 'active'`). If `DATABASE_URL` is set but unreachable
+the app logs a warning, starts anyway, and reports memory persistence on the
+Settings screen rather than pretending the choice is durable. Point a scratch
+database at `TEST_DATABASE_URL` to run the Postgres tests; without it they are
+skipped.
 
 With `AI_COST_POLICY=free-only` and provider `openrouter`, only the pinned free
 models are accepted (`OPENROUTER_FREE_PINS` in `src/server/ai/openRouterFree.ts`):

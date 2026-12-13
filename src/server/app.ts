@@ -62,10 +62,12 @@ export async function createApp(deps: AppDependencies = {}) {
   
   const repository = deps.repository ?? await ResearchRepository.open({ maxRuns: config.MAX_STORED_RUNS });
   // Provider and model chosen in the app outlive a request; keys stay in memory.
-  const aiSettings = deps.aiSettings ?? await AISettingsStore.open(
-    config.STORAGE_MODE === 'local-file' && config.STORAGE_PATH
+  const aiSettings = deps.aiSettings ?? await AISettingsStore.open({
+    databaseUrl: process.env.DATABASE_URL?.trim() || undefined,
+    filePath: config.STORAGE_MODE === 'local-file' && config.STORAGE_PATH
       ? path.join(path.dirname(config.STORAGE_PATH), 'ai-settings.json')
-      : undefined);
+      : undefined,
+  });
   const clients = new Map<string, { time: number; count: number }>();
   app.use((req, res, next) => {
     res.locals.requestId = randomUUID(); res.setHeader('X-Request-ID', res.locals.requestId);

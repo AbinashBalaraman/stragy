@@ -22,7 +22,7 @@ const env = { AI_PROVIDER: 'none', AI_COST_POLICY: 'free-only', OPENROUTER_API_K
 describe('AI settings store', () => {
   it('persists provider and model but never the key', async () => {
     const file = await tempFile();
-    const store = await AISettingsStore.open(file);
+    const store = await AISettingsStore.open({ filePath: file });
     await store.save({ provider: 'openrouter', model: OPENROUTER_FREE_MODEL, apiKey: 'secret-entered-key' }, env);
     const onDisk = await readFile(file, 'utf8');
     expect(onDisk).toContain(OPENROUTER_FREE_MODEL);
@@ -32,10 +32,10 @@ describe('AI settings store', () => {
 
   it('restores the saved model on reopen, with no key and an honest state', async () => {
     const file = await tempFile();
-    const first = await AISettingsStore.open(file);
+    const first = await AISettingsStore.open({ filePath: file });
     await first.save({ provider: 'openrouter', model: OPENROUTER_FREE_MODEL, apiKey: 'secret' }, env);
     runtimeSettings.current = null;
-    const second = await AISettingsStore.open(file);
+    const second = await AISettingsStore.open({ filePath: file });
     const snapshot = second.snapshot(env);
     expect(snapshot).toMatchObject({ source: 'settings', provider: 'openrouter', model: OPENROUTER_FREE_MODEL, persistence: 'file' });
     // The environment still supplies the key; the saved file never did.

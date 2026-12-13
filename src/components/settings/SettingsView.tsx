@@ -7,7 +7,7 @@ interface FreePin { id: string; label: string; vision: boolean }
 interface SettingsViewState {
   source: 'settings' | 'environment';
   provider: string; model: string | null; state: string; ready: boolean;
-  costPolicy: string; persistence: 'file' | 'memory'; updatedAt: string | null;
+  costPolicy: string; persistence: 'postgres' | 'file' | 'memory'; updatedAt: string | null;
   keys: { settings: boolean; byProvider: Record<string, 'settings' | 'env' | 'missing'> };
   providers: ProviderOption[]; freePins: FreePin[];
 }
@@ -89,7 +89,7 @@ export function SettingsView() {
           <dt className={label}>State</dt><dd className={stateTone(data.ready)}>{data.state}{data.ready ? '' : ' · not usable yet'}</dd>
           <dt className={label}>Cost policy</dt><dd className="text-neutral-100">{data.costPolicy}</dd>
           <dt className={label}>Chosen by</dt><dd className="text-neutral-100">{data.source === 'settings' ? 'this screen' : 'deployed environment'}</dd>
-          <dt className={label}>Saved in</dt><dd className="text-neutral-100">{data.persistence === 'file' ? 'a settings file on the server' : 'memory only — resets on restart'}</dd>
+          <dt className={label}>Saved in</dt><dd className="text-neutral-100">{data.persistence === 'postgres' ? 'the database — survives deploys and restarts' : data.persistence === 'file' ? 'a settings file on the server disk' : 'memory only — resets on restart and on the next deploy'}</dd>
         </dl>
         {!data.ready && <p className="mt-3 flex items-start gap-2 text-xs text-amber-200">
           <ShieldAlert size={14} aria-hidden="true" className="mt-0.5 shrink-0" />

@@ -1,73 +1,54 @@
-import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
-import path from 'node:path';
 import {
   AI_PROVIDERS, PROVIDER_SPECS, resolveAIConfig,
   type AIProviderName, type EnvLike,
 } from './provider';
 import { OPENROUTER_FREE_PINS, isOpenRouterFreePin } from './openRouterFree';
 import { runtimeSettings } from './runtimeSettings';
+import { openSettingsBackend, type PersistenceKind, type SettingsBackend, type StoredChoice } from './settingsDb';
 
 export class AISettingsError extends Error {
   constructor(public code: string, message: string, public status = 422) { super(message); }
 }
 
-interface StoredSettings { schemaVersion: 1; provider: AIProviderName; model: string | null; updatedAt: string; }
-
 export interface AISettingsInput { provider?: unknown; model?: unknown; apiKey?: unknown; clearKey?: unknown }
+export interface AISettingsOpenOptions { databaseUrl?: string; filePath?: string }
 
 const clean = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 
 /**
  * Operator-chosen AI provider and model.
  *
- * Provider and model are persisted when a file path is given. Keys are held in
- * memory only and never written to disk: a key on disk is a key in a backup, a
- * support bundle and a crash dump. Set keys as environment variables when they
- * must survive a restart.
+ * The choice is kept in a durable backend when one is configured (Postgres via
+ * DATABASE_URL, or a file on a persistent disk) and in memory otherwise. Keys
+ * entered in the app are held in process memory only: a key on disk is a key in
+ * a backup, a support bundle and a crash dump.
  */
 export class AISettingsStore {
-  private stored: StoredSettings | null = null;
+  private stored: StoredChoice | null = null;
   private keys: Record<string, string> = {};
 
-  private constructor(private filePath?: string) {}
+  private constructor(private backend: SettingsBackend) {}
 
-  static async open(filePath?: string): Promise<AISettingsStore> {
-    const store = new AISettingsStore(filePath);
-    if (filePath) {
-      try {
-        const raw = await readFile(filePath, 'utf8');
-        const parsed = JSON.parse(raw) as Partial<StoredSettings>;
-        if (parsed?.schemaVersion === 1 && typeof parsed.provider === 'string'
-          && (AI_PROVIDERS as readonly string[]).includes(parsed.provider)) {
-          store.stored = {
-            schemaVersion: 1,
-            provider: parsed.provider as AIProviderName,
-            model: typeof parsed.model === 'string' && parsed.model ? parsed.model : null,
-            updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date(0).toISOString(),
-          };
-          store.apply();
-        }
-      } catch (error) {
-        // A missing file is a first run. Anything else is left for the caller:
-        // silently discarding an unreadable settings file would hide a problem.
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new AISettingsError('SETTINGS_UNREADABLE', 'The saved AI settings file could not be read.', 500);
+  static async open(options: AISettingsOpenOptions = {}): Promise<AISettingsStore> {
+    const backend = await openSettingsBackend(options);
+    const store = new AISettingsStore(backend);
+    try {
+      const stored = await backend.load();
+      if (stored && (AI_PROVIDERS as readonly string[]).includes(stored.provider)) {
+        store.stored = { provider: stored.provider, model: stored.model, updatedAt: stored.updatedAt };
+        store.apply();
       }
+    } catch (error) {
+      throw new AISettingsError('SETTINGS_UNREADABLE', 'The saved AI settings could not be read: ' + (error as Error).message, 500);
     }
     return store;
   }
 
+  get persistence(): PersistenceKind { return this.backend.kind; }
+
   private apply(): void {
     if (!this.stored) { runtimeSettings.current = null; return; }
     runtimeSettings.current = { provider: this.stored.provider, model: this.stored.model, keys: { ...this.keys } };
-  }
-
-  private async persist(): Promise<void> {
-    if (!this.filePath) return;
-    const body = JSON.stringify(this.stored, null, 2);
-    await mkdir(path.dirname(this.filePath), { recursive: true });
-    const temporary = this.filePath + '.tmp';
-    await writeFile(temporary, body, 'utf8');
-    await rename(temporary, this.filePath);
   }
 
   /** Read-only view: never returns a key, only whether one is present and where it came from. */
@@ -88,7 +69,8 @@ export class AISettingsStore {
       state: cfg.state,
       ready: cfg.ready,
       costPolicy: cfg.costPolicy,
-      persistence: this.filePath ? 'file' as const : 'memory' as const,
+      // 'postgres' and 'file' survive a restart and a deploy; memory does not.
+      persistence: this.persistence,
       updatedAt: this.stored?.updatedAt ?? null,
       keys: {
         settings: Boolean(this.keys.gemini || this.keys.openai || this.keys.openrouter || this.keys.deepseek || this.keys.tokenrouter),
@@ -131,17 +113,22 @@ export class AISettingsStore {
     }
     if (input.clearKey === true && provider !== 'none') delete this.keys[provider];
 
-    this.stored = { schemaVersion: 1, provider, model, updatedAt: new Date().toISOString() };
+    const choice: StoredChoice = { provider, model, updatedAt: new Date().toISOString() };
+    // Persist before applying, so a failed write cannot leave the app running a
+    // choice that was never stored.
+    await this.backend.save(choice);
+    this.stored = choice;
     this.apply();
-    await this.persist();
-    return this.snapshot(env);
+    return this.snapshot(base);
   }
 
   async reset(env?: EnvLike) {
+    await this.backend.clear();
     this.stored = null;
     this.keys = {};
     this.apply();
-    await this.persist();
     return this.snapshot(env);
   }
+
+  async close(): Promise<void> { await this.backend.close(); }
 }
