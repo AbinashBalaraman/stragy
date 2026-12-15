@@ -361,6 +361,29 @@ export default function App() {
     return 'That operation is not available here. Nothing changed.';
   };
 
+  // Agent chat should not yank the user out of the conversation when it loads a
+  // template or saved strategy internally; apply the draft in place and keep
+  // the chat answer visible. Explicit navigation/library actions still route
+  // through the shared visitor action handler.
+  const onAgentVisitorAction = async (action: VisitorAction): Promise<string> => {
+    if (action.kind === 'load-template') {
+      const template = STRATEGY_TEMPLATES.find(row => row.id === action.templateId);
+      if (!template) return 'No matching template ID was found. See the templates in My Strategies.';
+      changeStrategy(snapshotStrategy(template.strategy));
+      return 'Loaded “' + template.name + '” into Builder; stayed in chat. Undo last draft change is available.';
+    }
+    if (action.kind === 'library' && action.operation === 'load') {
+      const state = readStrategyLibrary(localStorage);
+      if (state.corrupt) return 'The local library needs recovery. Nothing changed.';
+      const entries = state.entries.filter(entry => !entry.deletedAt && getSavedStrategy(entry).name.toLowerCase() === action.name.toLowerCase());
+      if (entries.length !== 1) return entries.length ? 'Multiple copies have that name. Select the intended one in My Strategies.' : 'No matching copy in this browser. Check My Strategies.';
+      const selected = getSavedStrategy(entries[0], action.revision);
+      changeStrategy(snapshotStrategy(selected));
+      return 'Loaded “' + selected.name + '” into Builder; stayed in chat. Undo last draft change is available.';
+    }
+    return onVisitorAction(action);
+  };
+
   const footer = (
     <div role="status" aria-live="polite" className="text-xs">
       Builder: {saveStatus}
@@ -486,7 +509,7 @@ export default function App() {
             onApplyStrategy={input => { try { changeStrategy(snapshotStrategy(input)); return true; } catch { return false; } }}
             onShowRun={showAgentRun}
             onSaveStrategy={async (input, name) => saveToLibrary(name ? { ...snapshotStrategy(input), name } : snapshotStrategy(input))}
-            onVisitorAction={onVisitorAction}
+            onVisitorAction={onAgentVisitorAction}
             onNavigate={navigate}
           />
         ) : (
