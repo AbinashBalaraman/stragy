@@ -68,7 +68,10 @@ Angel One SmartAPI validates the `X-ClientPublicIP` header against the public
 IP making the request. Stragy resolves the host's current egress IP at runtime
 (and caches it for five minutes) instead of sending a fixed address. If the
 host has a stable egress IP or echo services are unreachable, set
-`ANGEL_PUBLIC_IP=<public-ip>` explicitly. A mismatch or a genuine rate limit
+`ANGEL_PUBLIC_IP=<public-ip>` explicitly. On Render's shared free-tier egress,
+set `ANGEL_PUBLIC_IP` to the registered SmartAPI client public IP (the same
+residential IP used by the original app); otherwise other tenants sharing the
+egress IP can make Angel rate-limit the whole scan. A mismatch or a genuine rate limit
 used to surface as the broker's misleading HTTP 403 "Access denied because of
 exceeding access rate"; Stragy now maps that to a clear provider error. On
 Render free instances the outbound IP may change on restart, so the runtime
