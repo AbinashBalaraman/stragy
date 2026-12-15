@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseConfig } from '../../server/config';
 import { cacheChecksum, cacheFresh } from '../../server/data/dailyCache';
+import { sanitizeAngelBars } from '../../server/data/angelProvider';
 import { providerKeyForTicker, staticAngelMapping } from '../../server/data/angelSymbols';
 import { getFyersStatus, toFyersSymbol } from '../../server/data/fyersClient';
 import { createFyersProvider } from '../../server/data/fyersProvider';
@@ -51,6 +52,17 @@ describe('market provider selection', () => {
     const reordered = bars.map(bar => ({ low: bar.low, date: bar.date, high: bar.high, open: bar.open, close: bar.close, volume: bar.volume, timestamp: bar.timestamp }));
     expect(cacheChecksum(bars)).toBe(cacheChecksum(reordered));
     expect(cacheChecksum(bars)).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('omits malformed Angel rows without repairing or failing the whole symbol', () => {
+    const bars = [
+      { date: '2023-03-02', timestamp: Date.parse('2023-03-02T10:00:00+05:30'), open: 100, high: 102, low: 99, close: 101, volume: 1000 },
+      { date: '2023-03-03', timestamp: Date.parse('2023-03-03T10:00:00+05:30'), open: 1100.15, high: 1132.7, low: 1100.2, close: 1129.25, volume: 922306 },
+      { date: '2023-03-06', timestamp: Date.parse('2023-03-06T10:00:00+05:30'), open: 101, high: 103, low: 100, close: 102, volume: 1100 },
+    ];
+    const cleaned = sanitizeAngelBars(bars);
+    expect(cleaned.omitted).toBe(1);
+    expect(cleaned.bars.map(bar => bar.date)).toEqual(['2023-03-02', '2023-03-06']);
   });
 
   it('reports missing Fyers credentials without inventing a token', async () => {

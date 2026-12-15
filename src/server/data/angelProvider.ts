@@ -114,7 +114,22 @@ function mapError(response: Response, payload: any, rawText = ''): never {
   );
 }
 
-async function fetchAngelCandles(instrument: AngelInstrument, signal: AbortSignal): Promise<OHLCVBar[]> {
+/** Keep only well-formed daily bars; never repair or synthesize a bad provider row. */
+export function sanitizeAngelBars(bars: readonly OHLCVBar[]): { bars: OHLCVBar[]; omitted: number } {
+  const out: OHLCVBar[] = [];
+  let previous = '';
+  for (const bar of bars) {
+    if (!bar || !/^\d{4}-\d{2}-\d{2}$/.test(bar.date) || bar.date <= previous) continue;
+    if (![bar.timestamp, bar.open, bar.high, bar.low, bar.close, bar.volume].every(Number.isFinite)) continue;
+    if (Math.min(bar.open, bar.high, bar.low, bar.close) <= 0 || bar.volume < 0) continue;
+    if (bar.high < Math.max(bar.open, bar.close) || bar.low > Math.min(bar.open, bar.close) || bar.low > bar.high) continue;
+    out.push(bar);
+    previous = bar.date;
+  }
+  return { bars: out, omitted: bars.length - out.length };
+}
+
+async function fetchAngelCandles(instrument: AngelInstrument, signal: AbortSignal): Promise<{ bars: OHLCVBar[]; skipped: number }> {
   const session = await Promise.race([
     getSmartApiSession(),
     new Promise<never>((_, reject) => setTimeout(() => reject(new MarketDataError('PROVIDER_TIMEOUT', 'Angel One login timed out')), LOGIN_TIMEOUT_MS)),
@@ -176,19 +191,21 @@ async function fetchAngelCandles(instrument: AngelInstrument, signal: AbortSigna
       const today = istDate();
       const includeToday = afterMarketClose();
       const byDate = new Map<string, OHLCVBar>();
+      let skipped = 0;
       for (const row of payload.data as unknown[]) {
-        if (!Array.isArray(row) || row.length < 6) continue;
+        if (!Array.isArray(row) || row.length < 6) { skipped++; continue; }
         const timestamp = Date.parse(String(row[0]));
         const date = String(row[0] ?? '').slice(0, 10);
-        if (!Number.isFinite(timestamp) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+        if (!Number.isFinite(timestamp) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) { skipped++; continue; }
         const [open, high, low, close, volume] = row.slice(1, 6).map(Number);
-        if (![open, high, low, close, volume].every(Number.isFinite)) continue;
+        if (![open, high, low, close, volume].every(Number.isFinite)) { skipped++; continue; }
+        if (Math.min(open, high, low, close) <= 0 || volume < 0 || high < Math.max(open, close) || low > Math.min(open, close) || low > high) { skipped++; continue; }
         if (date > today || (date === today && !includeToday)) continue;
         byDate.set(date, { date, timestamp, open, high, low, close, volume });
       }
       const bars = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
       if (!bars.length) throw new MarketDataError('PROVIDER_UNAVAILABLE', 'Angel One returned no completed daily bars.');
-      return bars;
+      return { bars, skipped };
     } catch (error) {
       if (signal.aborted) throw new MarketDataError('PROVIDER_TIMEOUT', 'Angel request was cancelled');
       if (error instanceof Error && error.name === 'AbortError') throw new MarketDataError('PROVIDER_TIMEOUT', 'Angel candle request timed out');
@@ -202,7 +219,7 @@ async function fetchAngelCandles(instrument: AngelInstrument, signal: AbortSigna
   throw new MarketDataError('PROVIDER_RATE_LIMITED', 'Angel One is rate limiting candle requests. Try again shortly.', Date.now() + 60_000);
 }
 
-function evidence(instrument: AngelInstrument, bars: OHLCVBar[], cached: boolean): ProviderObservation['evidence'] {
+function evidence(instrument: AngelInstrument, bars: OHLCVBar[], cached: boolean, skipped = 0): ProviderObservation['evidence'] {
   const latest = bars[bars.length - 1];
   return {
     source: 'ANGEL_SMARTAPI',
@@ -216,6 +233,7 @@ function evidence(instrument: AngelInstrument, bars: OHLCVBar[], cached: boolean
       "Owner's Angel One SmartAPI entitlement; Angel One redistribution terms apply to any public display",
       'End-of-day daily bars only, not an exchange tick stream',
       'Adjustment basis is provider-observed, not exchange-certified: splits/bonuses appear retroactively adjusted; dividends may not be',
+      ...(skipped ? [`${skipped} invalid provider row(s) omitted without synthesis`] : []),
       ...(cached ? ['Served from the local Angel daily cache; zero broker candle requests were made'] : []),
     ],
   };
@@ -228,15 +246,30 @@ export function createAngelProvider(): MarketProvider {
       const symbol = getSymbolById(id);
       const cached = await readDailyCache('angel', id, symbol.ticker);
       if (cached) {
-        const latest = cached.bars[cached.bars.length - 1];
-        return cachedEvidence({ ...cached, evidence: { ...cached.evidence, freshness: latest?.date === istDate() ? 'same-day-broker-close' : 'last-completed-session' } }, 'Served from the local Angel daily cache; zero broker candle requests were made.');
+        const cleaned = sanitizeAngelBars(cached.bars);
+        if (!cleaned.bars.length) throw new MarketDataError('INVALID_BARS', 'Angel One cached history has no valid OHLCV rows.');
+        const latest = cleaned.bars[cleaned.bars.length - 1];
+        const observation: ProviderObservation = {
+          ...cached,
+          bars: cleaned.bars,
+          evidence: {
+            ...cached.evidence,
+            freshness: latest?.date === istDate() ? 'same-day-broker-close' : 'last-completed-session',
+            warnings: [
+              ...cached.evidence.warnings,
+              ...(cleaned.omitted ? [`${cleaned.omitted} invalid cached row(s) omitted without synthesis`] : []),
+            ],
+          },
+        };
+        if (cleaned.omitted) await writeDailyCache('angel', id, symbol.ticker, observation);
+        return cachedEvidence(observation, 'Served from the local Angel daily cache; zero broker candle requests were made.');
       }
       const instrument = await resolveAngelInstrument(symbol.ticker, { signal });
-      const bars = await fetchAngelCandles(instrument, signal);
+      const { bars, skipped } = await fetchAngelCandles(instrument, signal);
       const observation: ProviderObservation = {
         bars,
         fetchedAt: new Date().toISOString(),
-        evidence: evidence(instrument, bars, false),
+        evidence: evidence(instrument, bars, false, skipped),
       };
       await writeDailyCache('angel', id, symbol.ticker, observation);
       return observation;
