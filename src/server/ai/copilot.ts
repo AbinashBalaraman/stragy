@@ -13,6 +13,7 @@ import { ALL_SYMBOLS } from '../data/symbols';
 import type { StrategyAST } from '../../shared/strategy/types';
 import { AI_LIMITS, callProvider, resolveAIConfig, type EnvLike } from './provider';
 import { OPENROUTER_FREE_PINS } from './openRouterFree';
+import { OPENCODE_GO_FREE_PINS } from './opencodeGo';
 import { INPUT_LIMITS, boundHistory, diffStrategies, sanitizeText, strictValidateStrategy } from './validation';
 import { LOCAL_LABEL, localEditStrategy } from './heuristics';
 import { StrategyValidationError, runOptimizationSweep, type BacktestFn } from './optimizer';
@@ -58,6 +59,8 @@ export function getAIStatus(env?: EnvLike) {
     openRouterFreeModels: OPENROUTER_FREE_PINS.map(pin => ({ id: pin.id, label: pin.label, vision: pin.vision })),
     deepseekStatus: label('deepseek'),
     tokenrouterStatus: label('tokenrouter'),
+    opencodeGoStatus: label('opencode-go'),
+    openCodeGoModels: OPENCODE_GO_FREE_PINS.map(pin => ({ id: pin.id, label: pin.label, vision: pin.vision })),
     costPolicy: cfg.costPolicy,
     pricingVerification: cfg.costPolicy === 'free-only' ? 'Checked before every request; unknown or nonzero prices are blocked' : 'Operator approved',
     limits: {

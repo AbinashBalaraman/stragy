@@ -195,6 +195,7 @@ async function prepareImage(file: File): Promise<AttachedImage> {
 }
 
 type ActionNote = { text: string; ok: boolean };
+type ModelOption = { provider: 'openrouter' | 'opencode-go'; id: string; label: string; vision: boolean; available: boolean };
 
 export function AgentChatDock(props: Props) {
   const { strategy, symbols = [], dataMode = 'unknown', lastResult = null, recentRuns = [] } = props;
@@ -208,8 +209,9 @@ export function AgentChatDock(props: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [actionNotes, setActionNotes] = useState<Record<string, ActionNote[]>>({});
-  const [models, setModels] = useState<{ id: string; label: string; vision: boolean }[]>([]);
+  const [models, setModels] = useState<ModelOption[]>([]);
   const [modelChoice, setModelChoice] = useState('');
+  const [providerChoice, setProviderChoice] = useState('');
   const [modelNote, setModelNote] = useState('');
   const [threadsLoading, setThreadsLoading] = useState(true);
   const [copyNote, setCopyNote] = useState('');
@@ -222,7 +224,8 @@ export function AgentChatDock(props: Props) {
   const propsRef = useRef(props);
   strategyRef.current = strategy;
   propsRef.current = props;
-  const activeModel = models.find(model => model.id === modelChoice);
+  const activeModel = models.find(model => model.provider === providerChoice && model.id === modelChoice);
+  const activeModelKey = providerChoice && modelChoice ? providerChoice + '::' + modelChoice : '';
   const imageNeedsVision = Boolean(image && activeModel && !activeModel.vision);
 
   const scrollToEnd = useCallback(() => {
@@ -285,6 +288,23 @@ export function AgentChatDock(props: Props) {
     }
   }, [props.newConversationSignal, newConversation, refreshThreads]);
 
+  const applySettings = useCallback((settings: any) => {
+    const byProvider = settings?.keys?.byProvider ?? {};
+    const toOption = (provider: 'openrouter' | 'opencode-go', pin: any): ModelOption => ({
+      provider, id: String(pin.id), label: String(pin.label ?? pin.id), vision: pin.vision === true,
+      available: byProvider[provider] !== 'missing',
+    });
+    const options: ModelOption[] = [
+      ...(Array.isArray(settings?.freePins) ? settings.freePins.map((pin: any) => toOption('openrouter', pin)) : []),
+      ...(Array.isArray(settings?.openCodeGoPins) ? settings.openCodeGoPins.map((pin: any) => toOption('opencode-go', pin)) : []),
+    ];
+    setModels(options);
+    setProviderChoice(typeof settings?.provider === 'string' && settings.provider
+      ? settings.provider
+      : (Array.isArray(settings?.freePins) && settings.freePins.length ? 'openrouter' : (Array.isArray(settings?.openCodeGoPins) && settings.openCodeGoPins.length ? 'opencode-go' : '')));
+    if (typeof settings?.model === 'string') setModelChoice(settings.model);
+  }, []);
+
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -294,22 +314,28 @@ export function AgentChatDock(props: Props) {
         if (status.privateChatAvailable === true) {
           const settings = await api<any>('/api/v2/ai/settings');
           if (!active) return;
-          if (Array.isArray(settings.freePins)) setModels(settings.freePins.map((pin: any) => ({ id: pin.id, label: pin.label, vision: pin.vision === true })));
-          if (typeof settings.model === 'string') setModelChoice(settings.model);
+          applySettings(settings);
         }
       } catch { /* the parent only mounts this dock when agent AI is available */ }
     })();
     return () => { active = false; };
-  }, []);
+  }, [applySettings]);
 
   useEffect(() => { scrollToEnd(); }, [messages, busy, scrollToEnd]);
 
-  const chooseModel = async (id: string) => {
-    if (!id || id === modelChoice) return;
+  const chooseModel = async (key: string) => {
+    const at = key.indexOf('::');
+    if (at <= 0) return;
+    const provider = key.slice(0, at);
+    const id = key.slice(at + 2);
+    if (!id || (provider === providerChoice && id === modelChoice)) return;
     setModelNote('');
     try {
-      const saved = await api<{ model: string }>('/api/v2/ai/model', { method: 'PUT', body: JSON.stringify({ model: id }) });
-      setModelChoice(saved.model);
+      const saved = await api<{ provider: string; model: string }>('/api/v2/ai/model', {
+        method: 'PUT', body: JSON.stringify({ provider, model: id }),
+      });
+      setProviderChoice(saved.provider ?? provider);
+      setModelChoice(saved.model ?? id);
       setModelNote('Saved. Applies to the whole workspace.');
     } catch (caught) {
       setModelNote(caught instanceof Error ? caught.message : 'Could not save the model choice.');
@@ -451,7 +477,7 @@ export function AgentChatDock(props: Props) {
       }
       if (notes.length) setActionNotes(previous => ({ ...previous, [response.assistantMessage.id]: notes }));
       if (response.assistantMessage.toolTrace?.some(item => item.name === 'change_model' && item.status === 'ok')) {
-        try { const settings = await api<any>('/api/v2/ai/settings'); if (typeof settings.model === 'string') setModelChoice(settings.model); } catch { /* next message still uses the saved server model */ }
+        try { applySettings(await api<any>('/api/v2/ai/settings')); } catch { /* next message still uses the saved server model */ }
       }
       const updated = await refreshThreads();
       if (!updated.some(thread => thread.id === response.threadId)) setThreads(previous => [response.thread, ...previous]);
@@ -568,6 +594,7 @@ export function AgentChatDock(props: Props) {
         <div className="chat-input-wrap">
           {error && <p role="alert">{error}</p>}
           {copyNote && <p role="status">{copyNote}</p>}
+          {modelNote && <p role="status">{modelNote}</p>}
           {imageProblem && <p role="alert">{imageProblem}</p>}
           {imageNeedsVision && <p role="alert">{activeModel?.label} cannot read images. Choose a vision model in the model picker before sending this chart.</p>}
           <form onSubmit={event => { event.preventDefault(); void send(); }}>
@@ -593,23 +620,22 @@ export function AgentChatDock(props: Props) {
                   disabled={busy} onClick={() => fileRef.current?.click()}>
                   <Paperclip size={17} aria-hidden="true"/><span>{image ? 'Replace' : 'Attach chart'}</span>
                 </button>
-                <details className="chat-options">
-                  <summary aria-label="Model settings" title="Model">
-                    <span>{activeModel?.label ?? 'Model'}</span><ChevronDown size={12} aria-hidden="true"/>
-                  </summary>
-                  <div className="chat-options-panel">
-                    <header><h2>Model</h2></header>
-                    <label className="block text-xs text-neutral-200">Approved free model
-                      <select aria-label="Model" className="agent-model-select" value={modelChoice} disabled={busy}
-                        onChange={event => void chooseModel(event.target.value)}>
-                        {!models.some(model => model.id === modelChoice) && <option value={modelChoice}>{modelChoice || 'Loading approved models…'}</option>}
-                        {models.map(model => <option key={model.id} value={model.id}>{model.label}{model.vision ? ' · reads charts' : ' · text only'}</option>)}
-                      </select>
-                    </label>
-                    {modelNote && <p role="status" className={modelNote.startsWith('Saved') ? 'text-emerald-300' : 'text-amber-300'}>{modelNote}</p>}
-                    <p className="text-neutral-400">Switching models keeps this conversation and its tool history.</p>
-                  </div>
-                </details>
+                <label className="agent-model-picker">
+                  <span>Model</span>
+                  <select aria-label="Model" value={activeModelKey} disabled={busy || models.length === 0}
+                    onChange={event => void chooseModel(event.target.value)}>
+                    {!models.some(model => model.provider + '::' + model.id === activeModelKey) && <option value={activeModelKey}>{activeModelKey || 'Loading models…'}</option>}
+                    {(['openrouter', 'opencode-go'] as const).map(provider => {
+                      const list = models.filter(model => model.provider === provider);
+                      if (!list.length) return null;
+                      return <optgroup key={provider} label={provider === 'opencode-go' ? 'OpenCode Go' : 'OpenRouter'}>
+                        {list.map(model => <option key={model.provider + '::' + model.id} value={model.provider + '::' + model.id}>
+                          {model.label}{model.vision ? ' · reads charts' : ' · text only'}{model.available ? '' : ' · key missing'}
+                        </option>)}
+                      </optgroup>;
+                    })}
+                  </select>
+                </label>
                 <div className="chat-send">
                   {busy && <button type="button" onClick={() => abortRef.current?.abort()}>Cancel</button>}
                   <button type="submit" aria-label="Send request" title="Send request (Enter)" disabled={busy || !prompt.trim() || imageNeedsVision}>

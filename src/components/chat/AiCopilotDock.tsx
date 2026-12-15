@@ -169,9 +169,10 @@ export const AiCopilotDock: React.FC<Props> = ({
       if (status.privateChatAvailable === true) {
         const listed = await fetch('/api/v2/ai/settings', { mode: 'same-origin', redirect: 'error', cache: 'no-store' });
         const settings = listed.ok ? await listed.json() : null;
-        if (settings && Array.isArray(settings.freePins)) {
-          setModelPins(settings.freePins.map((pin: {id:string;label:string}) => ({ id: pin.id, label: pin.label })));
-          setModelChoice(settings.model ?? '');
+        if (settings) {
+          const pins = settings.provider === 'opencode-go' ? settings.openCodeGoPins : settings.freePins;
+          if (Array.isArray(pins)) setModelPins(pins.map((pin: {id:string;label:string}) => ({ id: pin.id, label: pin.label })));
+          if (typeof settings.model === 'string') setModelChoice(settings.model);
         }
       }
       setLocalTools(status.localToolsAvailable === true);

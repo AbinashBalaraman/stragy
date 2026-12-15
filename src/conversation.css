@@ -468,3 +468,6 @@
 .agent-image-preview button:hover {background:#e9edf2;color:var(--chat-ink);}
 .agent-model-select {display:block;width:100%;margin-top:5px;padding:7px 9px;border:1px solid #cbd3df;border-radius:8px;background:#fff;color:var(--chat-ink);}
 .chat-options-panel {background:#fff;color:var(--chat-ink);}
+.agent-model-picker {display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:min(52vw,360px);font:560 12px/1.3 var(--desk-sans);color:var(--chat-muted);}
+.agent-model-picker > span {white-space:nowrap;}
+.agent-model-picker select {min-width:0;max-width:100%;min-height:36px;border:1px solid var(--chat-line);border-radius:9px;background:#fff;color:var(--chat-ink);padding:4px 8px;font:560 12px/1.3 var(--desk-sans);}

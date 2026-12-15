@@ -79,6 +79,24 @@ public display/redistribution you intend. Stragy labels the source
 `ANGEL_SMARTAPI` and warns that adjustment is provider-observed, not
 exchange-certified.
 
+## OpenCode Go
+
+OpenCode Go is an OpenAI-compatible provider at
+`https://opencode.ai/inference/go/openai/v1` using `OPENCODE_API_KEY`.
+
+```text
+AI_PROVIDER=opencode-go
+AI_MODEL=muse-ember-1.1-free
+OPENCODE_API_KEY=...
+```
+
+The chat model picker lists each provider's approved zero-priced models in
+groups and can switch between OpenRouter and OpenCode Go without re-entering
+anything. Under `AI_COST_POLICY=free-only` only the verified zero-priced
+OpenCode Go models are accepted: `muse-ember-1.1-free` and
+`subq-savant-1.4-free` (both support tools and chart images). Paid OpenCode Go
+models are refused before any request.
+
 ## Fyers API v2
 
 ```text

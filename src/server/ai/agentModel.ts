@@ -1,6 +1,8 @@
 import type { AIRuntimeConfig, FetchLike, RequestBudget } from './provider';
+import { OPENCODE_GO_USER_AGENT } from './provider';
 import { openRouterConsent } from './consent';
 import { OPENROUTER_MUSE_FREE, verifyOpenRouterFree } from './openRouterFree';
+import { isOpenCodeGoFreeModel, OPENCODE_GO_DEFAULT_MODEL } from './opencodeGo';
 
 export const AGENT_MODEL_LIMITS = {
   maxRequestBodyBytes: 8 * 1024 * 1024,
@@ -36,6 +38,7 @@ export interface AgentModelToolDefinition {
 export interface AgentModelRequest {
   messages: AgentModelMessage[];
   tools: readonly AgentModelToolDefinition[];
+  sessionId?: string;
   /** Final-answer calls omit tools so the model has to answer from completed tool results. */
   toolsEnabled?: boolean;
 }
@@ -86,12 +89,31 @@ export function buildAgentProviderPayload(
   request: AgentModelRequest,
   model: string,
 ): { url: string; headers: Record<string, string>; body: string } {
-  if (!cfg.ready || cfg.provider !== 'openrouter' || !cfg.apiKey) throw new Error('AI provider is not ready');
+  if (!cfg.ready || (cfg.provider !== 'openrouter' && cfg.provider !== 'opencode-go') || !cfg.apiKey) {
+    throw new Error('AI provider is not ready');
+  }
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
     Authorization: `Bearer ${cfg.apiKey}`,
   };
+  if (cfg.provider === 'opencode-go') {
+    headers['User-Agent'] = OPENCODE_GO_USER_AGENT;
+    headers['x-opencode-session'] = request.sessionId || 'stragy-agent-session';
+    const payload: Record<string, unknown> = {
+      model,
+      messages: request.messages,
+      ...(request.toolsEnabled !== false ? { tools: request.tools, tool_choice: 'auto' } : {}),
+      temperature: 0.2,
+      max_tokens: cfg.maxOutputTokens,
+      ...(model === OPENCODE_GO_DEFAULT_MODEL ? { reasoning_effort: 'minimal' } : {}),
+    };
+    return {
+      url: 'https://opencode.ai/inference/go/openai/v1/chat/completions',
+      headers,
+      body: JSON.stringify(payload),
+    };
+  }
   const payload: Record<string, unknown> = {
     model,
     messages: request.messages,
@@ -137,9 +159,9 @@ export async function callAgentModel(
   deps: AgentModelDeps = {},
 ): Promise<AgentModelResult> {
   const consent = openRouterConsent.getStore();
-  if (consent && consent !== 'allowed') return fail('not_configured', 'External AI is locked.');
-  if (!cfg.ready || cfg.provider !== 'openrouter' || cfg.costPolicy !== 'free-only' || !cfg.model) {
-    return fail('not_configured', 'The research agent needs an unlocked, free-only OpenRouter model.');
+  if (cfg.provider === 'openrouter' && consent && consent !== 'allowed') return fail('not_configured', 'External AI is locked.');
+  if (!cfg.ready || (cfg.provider !== 'openrouter' && cfg.provider !== 'opencode-go') || cfg.costPolicy !== 'free-only' || !cfg.model) {
+    return fail('not_configured', 'The research agent needs an unlocked, free-only OpenRouter or OpenCode Go model.');
   }
   const toolsEnabled = request.toolsEnabled !== false;
   const allowedTools = new Map(toolsEnabled ? request.tools.map(tool => [tool.function.name, tool]) : []);
@@ -155,7 +177,7 @@ export async function callAgentModel(
     return fail('request_too_large', 'The request and attached image exceed the AI request size limit.');
   }
   const host = new URL(built.url).host;
-  if (host !== 'openrouter.ai') return fail('not_configured', 'Endpoint is not allowlisted.');
+  if (host !== (cfg.provider === 'opencode-go' ? 'opencode.ai' : 'openrouter.ai')) return fail('not_configured', 'Endpoint is not allowlisted.');
 
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -167,12 +189,18 @@ export async function callAgentModel(
   });
 
   const work = (async (): Promise<AgentModelResult> => {
-    let limit: string | undefined;
-    const verified = await verifyOpenRouterFree(fetchImpl, cfg.model!, controller.signal, true,
-      headers => { limit = openRouterLimit(headers); });
-    if (!verified && limit) return fail('cost_not_approved', 'No AI prompt was sent. ' + limit, 429);
-    if (!verified) {
-      return fail('cost_not_approved', 'No AI request was sent: the selected model could not be verified as a zero-priced tool-capable model. Paid usage and paid fallbacks are disabled.');
+    if (cfg.provider === 'opencode-go') {
+      if (!isOpenCodeGoFreeModel(cfg.model)) {
+        return fail('cost_not_approved', 'No AI request was sent: the selected OpenCode Go model is not on the zero-priced free allowlist. Paid usage and paid fallbacks are disabled.');
+      }
+    } else {
+      let limit: string | undefined;
+      const verified = await verifyOpenRouterFree(fetchImpl, cfg.model!, controller.signal, true,
+        headers => { limit = openRouterLimit(headers); });
+      if (!verified && limit) return fail('cost_not_approved', 'No AI prompt was sent. ' + limit, 429);
+      if (!verified) {
+        return fail('cost_not_approved', 'No AI request was sent: the selected model could not be verified as a zero-priced tool-capable model. Paid usage and paid fallbacks are disabled.');
+      }
     }
     if (controller.signal.aborted) return fail('timeout', 'AI pricing verification timed out. No completion was requested.');
     let response: any;
@@ -190,7 +218,9 @@ export async function callAgentModel(
     }
     if (!response.ok) {
       try { await response.body?.cancel?.(); } catch { /* release best-effort */ }
-      if (response.status === 429) return fail('http_error', openRouterLimit(response.headers), 429);
+      if (response.status === 429) return fail('http_error', cfg.provider === 'opencode-go'
+        ? 'OpenCode Go is rate-limited (HTTP 429). Try again manually later. No automatic retry or model switch was made.'
+        : openRouterLimit(response.headers), 429);
       if (response.status === 403) return fail('http_error', 'AI provider refused access (HTTP 403). Check the configured key\'s model permissions. No alternate or paid model was used.', 403);
       if (response.status === 422) return fail('http_error', 'AI provider rejected the request as unprocessable (HTTP 422). The selected model or its upstream provider could not process this input — for a chart image, try another vision model in the model picker. Nothing was changed or run.', 422);
       return fail('http_error', `AI provider returned HTTP ${response.status ?? 'error'}.`, response.status);
@@ -224,7 +254,9 @@ export async function callAgentModel(
     if (Buffer.byteLength(raw, 'utf8') > AGENT_MODEL_LIMITS.maxResponseBytes) return fail('response_too_large', 'AI response exceeds the size limit.');
     let data: any;
     try { data = JSON.parse(raw); } catch { return fail('invalid_response', 'Provider response was not JSON.'); }
-    if (data?.error?.code === 429) return fail('http_error', openRouterLimit(response.headers), 429);
+    if (data?.error?.code === 429) return fail('http_error', cfg.provider === 'opencode-go'
+      ? 'OpenCode Go is rate-limited (HTTP 429). Try again manually later. No automatic retry or model switch was made.'
+      : openRouterLimit(response.headers), 429);
     const choice = data?.choices?.[0];
     if (!choice) return fail('empty_response', 'Provider returned no choices.');
     if (choice.finish_reason === 'length') return fail('invalid_response', 'The selected model stopped at its output limit. No partial result was used.');

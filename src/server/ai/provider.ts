@@ -12,14 +12,20 @@
  */
 
 import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
 import { MARKET_TOOL_NAMES, marketToolDefinitions, type MarketToolName } from '../../shared/contracts/market-tools';
 import { CONTEXT_TOOL, contextToolRequest, isContextCall } from './contextTool';
 import { openRouterConsent } from './consent';
 import { OPENROUTER_MUSE_FREE, verifyOpenRouterFree } from './openRouterFree';
+import { OPENCODE_GO_DEFAULT_MODEL, isOpenCodeGoFreeModel } from './opencodeGo';
 import { runtimeSettings } from './runtimeSettings';
 import { verifyFreeModel, VERIFIED_FREE_MODEL, VERIFIED_FREE_MODELS } from './freeModel';
-export type AIProviderName = 'none' | 'gemini' | 'openai' | 'openrouter' | 'deepseek' | 'tokenrouter';
-export const AI_PROVIDERS: readonly AIProviderName[] = ['none', 'gemini', 'openai', 'openrouter', 'deepseek', 'tokenrouter'];
+export type AIProviderName = 'none' | 'gemini' | 'openai' | 'openrouter' | 'deepseek' | 'tokenrouter' | 'opencode-go';
+export const AI_PROVIDERS: readonly AIProviderName[] = ['none', 'gemini', 'openai', 'openrouter', 'deepseek', 'tokenrouter', 'opencode-go'];
+
+/** OpenCode Go asks clients to identify themselves and keep one session id per conversation. */
+export const OPENCODE_GO_USER_AGENT = 'stragy-research/2.0';
+const OPENCODE_GO_PROCESS_SESSION = randomUUID();
 
 export type AIConfigState = 'locked' | 'disabled' | 'missing_key' | 'missing_model' | 'invalid_model' | 'invalid_provider' | 'ready';
 
@@ -48,6 +54,11 @@ interface ProviderSpec {
 }
 
 export const PROVIDER_SPECS: Record<Exclude<AIProviderName, 'none'>, ProviderSpec> = {
+  'opencode-go': {
+    keyEnv: 'OPENCODE_API_KEY', host: 'opencode.ai', defaultModel: OPENCODE_GO_DEFAULT_MODEL,
+    modelPattern: /^[a-z0-9][a-z0-9.-]{1,63}$/,
+    url: () => 'https://opencode.ai/inference/go/openai/v1/chat/completions',
+  },
   tokenrouter: {
     keyEnv: 'TOKENROUTER_API_KEY', host: 'api.tokenrouter.com', defaultModel: null,
     modelPattern: /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}$/,
@@ -138,7 +149,7 @@ export function resolveAIConfig(env?: EnvLike): AIRuntimeConfig {
       timeoutMs, maxOutputTokens,
       // OpenRouter free pins have no app-side hourly request cap. The provider's
       // own upstream limits still apply and are reported honestly if hit.
-      requestsPerHour: provider === 'openrouter' ? Number.MAX_SAFE_INTEGER : requestsPerHour,
+      requestsPerHour: provider === 'openrouter' || provider === 'opencode-go' ? Number.MAX_SAFE_INTEGER : requestsPerHour,
       costPolicy: applied.AI_COST_POLICY === 'free-only' ? 'free-only' : 'operator-approved',
     };
     if (key && state === 'ready') Object.defineProperty(cfg, 'apiKey', { value: key, enumerable: false });
@@ -196,6 +207,8 @@ export type ProviderCallResult = ProviderCallSuccess | ProviderCallFailure;
 
 export interface ProviderRequest {
   system: string;
+  /** Stable conversation/session id for providers that ask for one (OpenCode Go). */
+  sessionId?: string;
   /** Single user message containing JSON-encoded untrusted data. */
   user: string;
   json: boolean;
@@ -298,8 +311,13 @@ export function buildProviderPayload(cfg: AIRuntimeConfig, req: ProviderRequest)
     };
   } else {
     headers.Authorization = `Bearer ${cfg.apiKey}`;
+    if (cfg.provider === 'opencode-go') {
+      headers['User-Agent'] = OPENCODE_GO_USER_AGENT;
+      headers['x-opencode-session'] = req.sessionId || OPENCODE_GO_PROCESS_SESSION;
+    }
     payload = {
       model: cfg.model,
+      ...(cfg.provider === 'opencode-go' && cfg.model === 'muse-ember-1.1-free' ? { reasoning_effort: 'minimal' } : {}),
       // One explicit free variant only; never send a models fallback array.
       ...(cfg.provider === 'openrouter' && cfg.costPolicy === 'free-only' ? {
         ...(req.tool === CONTEXT_TOOL ? contextToolRequest : {}),
@@ -357,7 +375,7 @@ export async function callProvider(cfg: AIRuntimeConfig, req: ProviderRequest, d
   const host = new URL(built.url).host;
   if (host !== PROVIDER_SPECS[cfg.provider].host) return fail('not_configured', 'Endpoint is not allowlisted.');
 
-  if (cfg.provider !== 'openrouter' && !(deps.budget ?? defaultBudget).tryConsume(cfg.requestsPerHour)) {
+  if (cfg.provider !== 'openrouter' && cfg.provider !== 'opencode-go' && !(deps.budget ?? defaultBudget).tryConsume(cfg.requestsPerHour)) {
     return fail('budget_exceeded', 'AI request budget exhausted for this hour. Please try again shortly.');
   }
 
@@ -369,11 +387,17 @@ export async function callProvider(cfg: AIRuntimeConfig, req: ProviderRequest, d
 
   const work = (async (): Promise<ProviderCallResult> => {
     if (cfg.costPolicy === 'free-only') {
-      const verify = cfg.provider === 'tokenrouter' ? verifyFreeModel
-        : cfg.provider === 'openrouter' ? verifyOpenRouterFree : undefined;
       let limit: string | undefined;
-      const verified = verify && await verify(fetchImpl, cfg.model!, controller.signal, req.tool === CONTEXT_TOOL || !!req.marketPlan,
-        headers => { limit = openRouterLimit(headers); });
+      let verified = false;
+      if (cfg.provider === 'opencode-go') {
+        // Static zero-priced allowlist verified against OpenCode Go's /models catalog.
+        verified = isOpenCodeGoFreeModel(cfg.model);
+      } else {
+        const verify = cfg.provider === 'tokenrouter' ? verifyFreeModel
+          : cfg.provider === 'openrouter' ? verifyOpenRouterFree : undefined;
+        verified = Boolean(verify && await verify(fetchImpl, cfg.model!, controller.signal, req.tool === CONTEXT_TOOL || !!req.marketPlan,
+          headers => { limit = openRouterLimit(headers); }));
+      }
       if (!verified && limit) return fail('cost_not_approved', 'No AI prompt was sent. ' + limit, 429);
       if (!verified) return fail('cost_not_approved', 'No AI request was sent: the selected model could not be verified as zero-priced. Paid usage and paid fallbacks are disabled.');
     }

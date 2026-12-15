@@ -14,7 +14,7 @@ const ConfigSchema = z.object({
   PUBLIC_ORIGIN: PublicOriginSchema.optional(),
   DATA_MODE: z.enum(['demo', 'real']).default('demo'),
   MARKET_PROVIDER: z.enum(['none', 'yahoo', 'angel', 'fyers']).default('none'),
-  AI_PROVIDER: z.enum(['none', 'gemini', 'openai', 'openrouter', 'deepseek', 'tokenrouter']).default('none'),
+  AI_PROVIDER: z.enum(['none', 'gemini', 'openai', 'openrouter', 'deepseek', 'tokenrouter', 'opencode-go']).default('none'),
   EXPOSURE_MODE: z.enum(['private', 'demo-public', 'public-research']).default('private'),
   AI_COST_POLICY: z.enum(['free-only', 'operator-approved']).default('free-only'),
   API_ACCESS_TOKEN: z.string().optional(),

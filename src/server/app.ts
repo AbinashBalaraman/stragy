@@ -20,6 +20,7 @@ import { PATTERN_LIBRARY } from './ai/patterns';
 import { openRouterConsent } from './ai/consent';
 import { localMarketEnabled, runMarketCommand } from './ai/marketCommand';
 import { isOpenRouterFreePin } from './ai/openRouterFree';
+import { isOpenCodeGoFreeModel } from './ai/opencodeGo';
 import { PROVIDER_SPECS, type AIProviderName } from './ai/provider';
 import { runtimeSettings } from './ai/runtimeSettings';
 import { AISettingsError, AISettingsStore } from './ai/settingsStore';
@@ -115,19 +116,24 @@ export async function createApp(deps: AppDependencies = {}) {
   const aiSelection = () => {
     const override = runtimeSettings.current;
     const provider = (override?.provider ?? process.env.AI_PROVIDER ?? 'none').trim().toLowerCase() || 'none';
-    const model = ((override?.model ?? process.env.AI_MODEL) ?? '').trim() || null;
     const policy = (process.env.AI_COST_POLICY ?? '') === 'free-only' ? 'free-only' as const : 'operator-approved' as const;
     const spec = provider in PROVIDER_SPECS ? PROVIDER_SPECS[provider as Exclude<AIProviderName, 'none'>] : null;
+    const model = ((override?.model ?? process.env.AI_MODEL ?? spec?.defaultModel) ?? '').trim() || null;
     const key = (override?.keys[provider] ?? (spec ? process.env[spec.keyEnv] : '') ?? '').trim();
     const modelUsable = Boolean(model && spec && spec.modelPattern.test(model));
     return { provider, model, policy, keyPresent: Boolean(key), ready: Boolean(spec) && Boolean(key) && modelUsable };
   };
-  const aiGate = () => { const selection = aiSelection(); return selection.provider === 'openrouter' && selection.policy === 'free-only'; };
+  const aiGate = () => {
+    const selection = aiSelection();
+    return (selection.provider === 'openrouter' || selection.provider === 'opencode-go') && selection.policy === 'free-only';
+  };
+  const approvedFreeModel = (provider: string, model: string | null) =>
+    provider === 'opencode-go' ? isOpenCodeGoFreeModel(model) : provider === 'openrouter' ? isOpenRouterFreePin(model) : false;
   // Chat no longer asks for a passphrase: the operator chose the provider and
   // model once, and the free-only pin check still runs before every call.
   const privateChatReady = () => {
     const selection = aiSelection();
-    return aiGate() && isOpenRouterFreePin(selection.model) && selection.ready;
+    return aiGate() && approvedFreeModel(selection.provider, selection.model) && selection.ready;
   };
   app.use('/api', (req, _res, next) => {
     // Settings changes are authorised by the operator passphrase on the route
@@ -135,7 +141,7 @@ export async function createApp(deps: AppDependencies = {}) {
     // the private-AI gate no longer applies.
     // Read-only status and settings never call a model, so they report the live
     // configuration instead of being masked as locked.
-    if (req.path === '/v2/ai/settings' || req.path === '/v2/capabilities' || req.path === '/ai/status') return next();
+    if (req.path === '/v2/ai/settings' || req.path === '/v2/ai/unlock' || req.path === '/v2/capabilities' || req.path === '/ai/status') return next();
     // Reject stale consent before parsing or dispatching, including older tabs
     // which sent the private headers without an explicit provider marker.
     const expected = req.get('X-Stragy-AI-Provider');
@@ -237,11 +243,18 @@ export async function createApp(deps: AppDependencies = {}) {
   // Choosing among the approved free pins is safe without a passphrase: it
   // cannot reach a paid model or change the provider. Changing the provider,
   // model family or keys stays behind the operator passphrase above.
+  app.post('/api/v2/ai/unlock', wrap(async (req, res) => {
+    requireOperator(req);
+    res.json({ success: true });
+  }));
   app.put('/api/v2/ai/model', wrap(async (req, res) => {
-    if (!aiGate()) throw new ApiFailure(409, 'AI_NOT_ON_OPENROUTER', 'Choose OpenRouter in Settings before picking a model here. Nothing was changed.');
+    if (!aiGate()) throw new ApiFailure(409, 'AI_NOT_ON_APPROVED_PROVIDER', 'Choose OpenRouter or OpenCode Go before picking a model here. Nothing was changed.');
+    const current = aiSelection();
+    const provider = typeof req.body?.provider === 'string' ? req.body.provider.trim().toLowerCase() : current.provider;
+    if (provider !== 'openrouter' && provider !== 'opencode-go') throw new ApiFailure(422, 'UNKNOWN_PROVIDER', 'Choose OpenRouter or OpenCode Go. Nothing was changed.');
     const model = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
-    if (!isOpenRouterFreePin(model)) throw new ApiFailure(422, 'MODEL_NOT_PINNED', 'Choose one of the approved free models. Nothing was changed.');
-    const next = await aiSettings.save({ provider: 'openrouter', model }, process.env);
+    if (!approvedFreeModel(provider, model)) throw new ApiFailure(422, 'MODEL_NOT_PINNED', 'Choose one of the approved free models for ' + provider + '. Nothing was changed.');
+    const next = await aiSettings.save({ provider, model }, process.env);
     res.json({ success: true, provider: next.provider, model: next.model });
   }));
   app.delete('/api/v2/ai/settings', wrap(async (req, res) => { requireOperator(req); res.json(await aiSettings.reset()); }));
@@ -372,7 +385,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.post('/api/v2/agent/chat', wrap(async (req, res) => {
     const input = parse(AgentChatRequestSchema, req.body);
     res.setHeader('Cache-Control', 'no-store');
-    if (!privateChatReady()) throw new ApiFailure(503, 'AI_UNAVAILABLE', 'The research agent needs an unlocked free-only OpenRouter model. Nothing was sent.');
+    if (!privateChatReady()) throw new ApiFailure(503, 'AI_UNAVAILABLE', 'The research agent needs an unlocked free-only OpenRouter or OpenCode Go model. Nothing was sent.');
     try {
       const response = await runAgentTurn(input, {
         threads: agentThreads,
@@ -398,7 +411,10 @@ export async function createApp(deps: AppDependencies = {}) {
           throw new ApiFailure(503, 'JOB_RUNNER_UNAVAILABLE', 'Scan worker unavailable.');
         },
         loadRun: (runId) => repository.getRun(runId),
-        saveModel: async (model) => { await aiSettings.save({ provider: 'openrouter', model }, process.env); },
+        saveModel: async (model) => {
+          const provider = aiSelection().provider;
+          await aiSettings.save({ provider: provider === 'opencode-go' ? 'opencode-go' : 'openrouter', model }, process.env);
+        },
       });
       res.json(response);
     } catch (error) {

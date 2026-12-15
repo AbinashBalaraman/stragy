@@ -3,6 +3,7 @@ import {
   type AIProviderName, type EnvLike,
 } from './provider';
 import { OPENROUTER_FREE_PINS, isOpenRouterFreePin } from './openRouterFree';
+import { OPENCODE_GO_FREE_PINS, isOpenCodeGoFreeModel } from './opencodeGo';
 import { runtimeSettings } from './runtimeSettings';
 import { openSettingsBackend, type PersistenceKind, type SettingsBackend, type StoredChoice } from './settingsDb';
 
@@ -73,16 +74,17 @@ export class AISettingsStore {
       persistence: this.persistence,
       updatedAt: this.stored?.updatedAt ?? null,
       keys: {
-        settings: Boolean(this.keys.gemini || this.keys.openai || this.keys.openrouter || this.keys.deepseek || this.keys.tokenrouter),
+        settings: Boolean(this.keys.gemini || this.keys.openai || this.keys.openrouter || this.keys.deepseek || this.keys.tokenrouter || this.keys['opencode-go']),
         byProvider: {
           gemini: keySource('gemini'), openai: keySource('openai'), openrouter: keySource('openrouter'),
-          deepseek: keySource('deepseek'), tokenrouter: keySource('tokenrouter'),
+          deepseek: keySource('deepseek'), tokenrouter: keySource('tokenrouter'), 'opencode-go': keySource('opencode-go'),
         },
       },
       providers: AI_PROVIDERS.filter(p => p !== 'none').map(provider => ({
         provider, keyEnv: PROVIDER_SPECS[provider].keyEnv, defaultModel: PROVIDER_SPECS[provider].defaultModel,
       })),
       freePins: OPENROUTER_FREE_PINS.map(pin => ({ id: pin.id, label: pin.label, vision: pin.vision })),
+      openCodeGoPins: OPENCODE_GO_FREE_PINS.map(pin => ({ id: pin.id, label: pin.label, vision: pin.vision })),
     };
   }
 
@@ -101,8 +103,11 @@ export class AISettingsStore {
       if (!model) throw new AISettingsError('MISSING_MODEL', 'This provider has no default model, so choose one.');
       if (!spec.modelPattern.test(model)) throw new AISettingsError('INVALID_MODEL', 'That model name is not a valid identifier for this provider.');
       const policy = (base.AI_COST_POLICY ?? '').trim();
-      if (provider === 'openrouter' && policy === 'free-only' && !isOpenRouterFreePin(model)) {
+      if (policy === 'free-only' && provider === 'openrouter' && !isOpenRouterFreePin(model)) {
         throw new AISettingsError('MODEL_NOT_PINNED', 'Free-only policy: choose one of the approved free pins. Nothing was changed.');
+      }
+      if (policy === 'free-only' && provider === 'opencode-go' && !isOpenCodeGoFreeModel(model)) {
+        throw new AISettingsError('MODEL_NOT_PINNED', 'Free-only policy: choose one of the approved OpenCode Go free models. Nothing was changed.');
       }
     }
 

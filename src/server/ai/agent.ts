@@ -20,8 +20,9 @@ import { STRATEGY_TEMPLATES } from '../../shared/strategy/templates';
 import { visitorEdit } from '../../client/visitorEdits';
 import { visitorControlEdit } from '../../client/visitorControls';
 import { visitorRuleEdit } from '../../client/visitorRules';
-import { openRouterFreePin } from './openRouterFree';
-import { resolveAIConfig, type EnvLike, type FetchLike, type RequestBudget } from './provider';
+import { openRouterFreePin, OPENROUTER_FREE_PINS } from './openRouterFree';
+import { openCodeGoFreePin, OPENCODE_GO_FREE_PINS } from './opencodeGo';
+import { resolveAIConfig, type AIProviderName, type EnvLike, type FetchLike, type RequestBudget } from './provider';
 import { callAgentModel, type AgentModelMessage, type AgentModelToolDefinition } from './agentModel';
 import type { AgentThreadRecord, AgentThreadStore, StoredModelMessage } from './agentThreads';
 import { toThreadSummary } from './agentThreads';
@@ -125,7 +126,7 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   library_action: 'Operate on an existing saved strategy in My Strategies by exact quoted name: load into Builder, duplicate, restore from trash, rename, or move to trash (delete).',
   open_view: 'Open a Stragy view (builder, results, scanner, library, settings) and optionally an Analytics result tab or Builder section.',
   load_template: 'Load one built-in strategy template by its exact template id into Builder as a draft.',
-  change_model: 'Switch the workspace AI model to another approved free pin (vision pins read chart images). Applies to subsequent messages.',
+  change_model: 'Switch the workspace AI model to another approved free pin for the active provider (OpenRouter or OpenCode Go). Vision pins read chart images. Applies to subsequent messages.',
   download_file: 'Start a browser download of the current Builder strategy JSON, latest run JSON or trades CSV.',
   compare_recent: 'Open the comparison matrix for the two most recent compatible completed runs in this tab.',
   undo_last_change: 'Undo the most recent Builder draft change in this tab.',
@@ -224,6 +225,7 @@ function toolContent(value: unknown): string {
 
 interface ToolContext {
   deps: AgentRunDeps;
+  provider: AIProviderName;
   state: AgentWorkspaceState;
   strategy: StrategyAST;
   actions: AgentAction[];
@@ -536,9 +538,10 @@ async function executeTool(name: string, rawArgs: string, context: ToolContext):
       };
     }
     case 'change_model': {
-      const pin = openRouterFreePin(args.model);
+      const pin = context.provider === 'opencode-go' ? openCodeGoFreePin(args.model) : openRouterFreePin(args.model);
       if (!pin) {
-        return error('MODEL_NOT_PINNED', 'Choose one of the approved free pins: ' + [...new Set(['google/gemma-4-31b-it:free', 'google/gemma-4-26b-a4b-it:free', 'nvidia/nemotron-3.5-super-vl:free', 'meta/muse-ember-1.1:free', 'liquid/lfm-3-1.7b:free'])].join(', '), 'Model is not an approved free pin');
+        const allowed = (context.provider === 'opencode-go' ? OPENCODE_GO_FREE_PINS : OPENROUTER_FREE_PINS).map(item => item.id);
+        return error('MODEL_NOT_PINNED', 'Choose one of the approved free pins for ' + context.provider + ': ' + allowed.join(', '), 'Model is not an approved free pin');
       }
       if (!context.deps.saveModel) return error('MODEL_CHANGE_UNAVAILABLE', 'Model settings cannot be changed in this session. Nothing was changed.', 'Model change unavailable');
       try {
@@ -613,9 +616,10 @@ function safeAssistant(text: string, fallback: string): string {
   return (clean || fallback).slice(0, 12_000);
 }
 
-function makeMethodLabel(model: string | null, trace: AgentToolTrace[]): string {
+function makeMethodLabel(provider: AIProviderName, model: string | null, trace: AgentToolTrace[]): string {
   const used = [...new Set(trace.map(item => item.name))];
-  return 'AI agent via OpenRouter' + (model ? ' / ' + model : '') + (used.length ? ' · tools: ' + used.join(', ') + ' · verified results from engine' : '');
+  const label = provider === 'opencode-go' ? 'OpenCode Go' : 'OpenRouter';
+  return 'AI agent via ' + label + (model ? ' / ' + model : '') + (used.length ? ' · tools: ' + used.join(', ') + ' · verified results from engine' : '');
 }
 
 export async function runAgentTurn(raw: unknown, deps: AgentRunDeps): Promise<AgentChatResponse> {
@@ -639,14 +643,15 @@ export async function runAgentTurn(raw: unknown, deps: AgentRunDeps): Promise<Ag
   }
 
   const cfg = deps.env ? resolveAIConfig(deps.env) : resolveAIConfig();
-  if (!cfg.ready || cfg.provider !== 'openrouter' || cfg.costPolicy !== 'free-only') {
-    throw new AgentError(503, 'AI_UNAVAILABLE', 'The research agent needs an unlocked free-only OpenRouter model. Nothing was sent.');
+  if (!cfg.ready || (cfg.provider !== 'openrouter' && cfg.provider !== 'opencode-go') || cfg.costPolicy !== 'free-only') {
+    throw new AgentError(503, 'AI_UNAVAILABLE', 'The research agent needs an unlocked free-only OpenRouter or OpenCode Go model. Nothing was sent.');
   }
   if (input.image) {
-    const pin = openRouterFreePin(cfg.model);
+    const pin = cfg.provider === 'opencode-go' ? openCodeGoFreePin(cfg.model) : openRouterFreePin(cfg.model);
     if (!pin?.vision) {
+      const options = (cfg.provider === 'opencode-go' ? OPENCODE_GO_FREE_PINS : OPENROUTER_FREE_PINS).filter(item => item.vision).map(item => item.id).join(', ');
       throw new AgentError(422, 'VISION_MODEL_REQUIRED',
-        'The selected model ' + (cfg.model ?? 'unknown') + ' cannot read images. Choose a vision model in Settings (Gemma 4 31B, Gemma 4 26B A4B, Nemotron 3.5 Super VL or Muse Ember 1.1). Nothing was sent.');
+        'The selected model ' + (cfg.model ?? 'unknown') + ' cannot read images. Choose a vision model from this provider (' + options + '). Nothing was sent.');
     }
   }
 
@@ -658,6 +663,7 @@ export async function runAgentTurn(raw: unknown, deps: AgentRunDeps): Promise<Ag
 
   const toolContext: ToolContext = {
     deps,
+    provider: cfg.provider,
     state: clone(input.state),
     strategy: clone(strategy),
     actions: [],
@@ -688,7 +694,7 @@ export async function runAgentTurn(raw: unknown, deps: AgentRunDeps): Promise<Ag
   const maxSteps = deps.maxSteps ?? DEFAULT_MAX_STEPS;
 
   for (let step = 0; step < maxSteps; step++) {
-    const result = await callAgentModel(cfg, { messages: workingMessages, tools: AGENT_TOOL_DEFINITIONS }, { fetch: deps.fetch, budget: deps.budget });
+    const result = await callAgentModel(cfg, { messages: workingMessages, tools: AGENT_TOOL_DEFINITIONS, sessionId: thread.id }, { fetch: deps.fetch, budget: deps.budget });
     if (!result.ok) {
       failure = { code: result.code, message: result.message };
       break;
@@ -724,7 +730,7 @@ export async function runAgentTurn(raw: unknown, deps: AgentRunDeps): Promise<Ag
     // steps for tool calls). Ask once more with tools disabled so the user gets
     // a real summary of completed tool results instead of raw trace names.
     const closing = await callAgentModel(cfg, {
-      messages: workingMessages, tools: AGENT_TOOL_DEFINITIONS, toolsEnabled: false,
+      messages: workingMessages, tools: AGENT_TOOL_DEFINITIONS, toolsEnabled: false, sessionId: thread.id,
     }, { fetch: deps.fetch, budget: deps.budget });
     if (closing.ok) finalText = closing.text;
     else failure = { code: closing.code, message: closing.message };
@@ -754,7 +760,7 @@ export async function runAgentTurn(raw: unknown, deps: AgentRunDeps): Promise<Ag
     const saved = await deps.threads.save(thread);
     return AgentChatResponseSchema.parse({
       threadId: saved.id, userMessage, assistantMessage, thread: toThreadSummary(saved),
-      provider: { name: 'openrouter', model: cfg.model, aiGenerated: false },
+      provider: { name: cfg.provider, model: cfg.model, aiGenerated: false },
       warnings: [failure.code],
     });
   }
@@ -774,7 +780,7 @@ export async function runAgentTurn(raw: unknown, deps: AgentRunDeps): Promise<Ag
     createdAt: new Date().toISOString(),
     ...(trace.length ? { toolTrace: trace } : {}),
     ...(actions.length ? { actions } : {}),
-    methodLabel: makeMethodLabel(cfg.model, trace),
+    methodLabel: makeMethodLabel(cfg.provider, cfg.model, trace),
     ...(actions.length ? { warnings: [] } : {}),
   });
 
@@ -791,7 +797,7 @@ export async function runAgentTurn(raw: unknown, deps: AgentRunDeps): Promise<Ag
 
   return AgentChatResponseSchema.parse({
     threadId: saved.id, userMessage, assistantMessage, thread: toThreadSummary(saved),
-    provider: { name: 'openrouter', model: cfg.model, aiGenerated: true },
+    provider: { name: cfg.provider, model: cfg.model, aiGenerated: true },
     warnings: [],
   });
 }

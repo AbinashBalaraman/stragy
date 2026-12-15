@@ -4,12 +4,13 @@ import { readJson, ApiError } from '../../client/api';
 
 interface ProviderOption { provider: string; keyEnv: string; defaultModel: string | null }
 interface FreePin { id: string; label: string; vision: boolean }
+const providerLabel = (provider: string) => provider === 'opencode-go' ? 'OpenCode Go' : provider === 'openrouter' ? 'OpenRouter' : provider === 'none' ? 'none' : provider[0].toUpperCase() + provider.slice(1);
 interface SettingsViewState {
   source: 'settings' | 'environment';
   provider: string; model: string | null; state: string; ready: boolean;
   costPolicy: string; persistence: 'postgres' | 'file' | 'memory'; updatedAt: string | null;
   keys: { settings: boolean; byProvider: Record<string, 'settings' | 'env' | 'missing'> };
-  providers: ProviderOption[]; freePins: FreePin[];
+  providers: ProviderOption[]; freePins: FreePin[]; openCodeGoPins?: FreePin[];
 }
 
 const label = 'text-xs font-medium uppercase tracking-wide text-neutral-400';
@@ -25,6 +26,10 @@ export function SettingsView() {
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [passphrase, setPassphrase] = useState('');
+  const [unlockedPassphrase, setUnlockedPassphrase] = useState('');
+  const [unlocked, setUnlocked] = useState(false);
+  const [unlockError, setUnlockError] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -43,16 +48,15 @@ export function SettingsView() {
     }
   };
 
-  useEffect(() => { void load(); }, []);
 
-  const pins = data?.freePins ?? [];
+  const pins = provider === 'opencode-go' ? (data?.openCodeGoPins ?? []) : (data?.freePins ?? []);
   const selectedProvider = useMemo(() => data?.providers.find(option => option.provider === provider), [data, provider]);
   const write = async (method: 'PUT' | 'DELETE') => {
     setBusy(true); setError(''); setNotice('');
     try {
       const response = await fetch('/api/v2/ai/settings', {
         method,
-        headers: { 'Content-Type': 'application/json', 'X-Stragy-AI-Access': passphrase },
+        headers: { 'Content-Type': 'application/json', 'X-Stragy-AI-Access': unlockedPassphrase },
         body: method === 'PUT' ? JSON.stringify({ provider, model: model || null, apiKey: apiKey || undefined, clearKey }) : undefined,
       });
       const next = await readJson(response) as unknown as SettingsViewState;
@@ -64,12 +68,52 @@ export function SettingsView() {
     } finally { setBusy(false); }
   };
 
+  const unlock = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    if (!passphrase) return;
+    setUnlockBusy(true); setUnlockError('');
+    try {
+      const response = await fetch('/api/v2/ai/unlock', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Stragy-AI-Access': passphrase }, body: '{}',
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        setUnlockError(body?.error?.message ?? 'Wrong password.');
+        return;
+      }
+      setUnlockedPassphrase(passphrase);
+      setUnlocked(true);
+      setPassphrase('');
+      await load();
+    } catch {
+      setUnlockError('Could not reach the server.');
+    } finally { setUnlockBusy(false); }
+  };
+
+  if (!unlocked) return <section aria-label="AI settings locked" className="mx-auto flex w-full max-w-md flex-col gap-4 p-6">
+    <div className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-5">
+      <h1 className="flex items-center gap-2 text-lg font-semibold text-neutral-100"><KeyRound size={18} aria-hidden="true"/> Settings locked</h1>
+      <p className="mt-1 text-sm text-neutral-400">Enter the Stragy settings password to open AI settings and provider controls.</p>
+      <form onSubmit={event => void unlock(event)}>
+        <label className="mt-4 block">
+          <span className={label}>Settings password</span>
+          <input aria-label="Settings password" className={field} type="password" value={passphrase} autoFocus autoComplete="current-password" spellCheck={false}
+            onChange={event => setPassphrase(event.target.value)} placeholder="Enter password" />
+        </label>
+        {unlockError && <p role="alert" className="mt-3 rounded-lg border border-red-900 bg-red-950/40 px-3 py-2 text-sm text-red-200">{unlockError}</p>}
+        <button type="submit" className={button + ' mt-4 w-full'} disabled={unlockBusy || !passphrase}>
+          {unlockBusy ? 'Checking…' : 'Open settings'}
+        </button>
+      </form>
+    </div>
+  </section>;
+
   return <section aria-label="AI settings" className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-6">
     <header className="flex items-start justify-between gap-4">
       <div>
         <h1 className="text-xl font-semibold text-neutral-100">AI settings</h1>
         <p className="mt-1 text-sm text-neutral-400">
-          Choose the provider and model this app uses. Reads are public; changes need the Stragy passphrase set on the server.
+          Choose the provider and model this app uses. Settings are protected by the settings password.
         </p>
       </div>
       <button type="button" className={button} onClick={() => void load()} disabled={busy}>
@@ -110,7 +154,7 @@ export function SettingsView() {
           setModel(option?.defaultModel ?? '');
         }}>
           <option value="none">none — local heuristics only</option>
-          {(data?.providers ?? []).map(option => <option key={option.provider} value={option.provider}>{option.provider}</option>)}
+          {(data?.providers ?? []).map(option => <option key={option.provider} value={option.provider}>{providerLabel(option.provider)}</option>)}
         </select>
       </label>
 
@@ -121,8 +165,8 @@ export function SettingsView() {
         <datalist id="ai-model-pins">{pins.map(pin => <option key={pin.id} value={pin.id}>{pin.label}{pin.vision ? ' · reads charts' : ''}</option>)}</datalist>
       </label>
 
-      {provider === 'openrouter' && pins.length > 0 && <p className="mt-2 text-xs text-neutral-400">
-        Under the free-only policy only these pins are accepted: {pins.map(pin => pin.id).join(', ')}. Anything else is refused before a prompt is sent.
+      {(provider === 'openrouter' || provider === 'opencode-go') && pins.length > 0 && <p className="mt-2 text-xs text-neutral-400">
+        Under the free-only policy only these models are accepted: {pins.map(pin => pin.id).join(', ')}. Anything else is refused before a prompt is sent.
       </p>}
 
       <label className="mt-3 block">
@@ -139,20 +183,18 @@ export function SettingsView() {
         Remove the key saved in this process
       </label>}
 
-      <label className="mt-4 block">
-        <span className={label}><KeyRound size={12} className="mr-1 inline" aria-hidden="true" />Stragy passphrase</span>
-        <input aria-label="Stragy passphrase" className={field} type="password" value={passphrase} onChange={event => setPassphrase(event.target.value)}
-          placeholder="STRAGY_AI_ACCESS_TOKEN" autoComplete="off" spellCheck={false} />
-        <span className="mt-1 block text-xs text-neutral-500">Required for changes. Without it the server refuses writes, even from this screen.</span>
-      </label>
+      <p className="mt-4 flex items-center gap-2 text-xs text-emerald-300"><CheckCircle2 size={14} aria-hidden="true"/> Settings unlocked for this visit.</p>
 
       <div className="mt-4 flex flex-wrap gap-2">
-        <button type="submit" className={button} disabled={busy || !passphrase}>
+        <button type="submit" className={button} disabled={busy}>
           <CheckCircle2 size={14} className="mr-1 inline" aria-hidden="true" /> Save
         </button>
-        <button type="button" className={button} disabled={busy || !passphrase}
+        <button type="button" className={button} disabled={busy}
           onClick={() => { if (confirm('Clear the saved choice and fall back to the deployed environment?')) void write('DELETE'); }}>
           Reset to environment
+        </button>
+        <button type="button" className={button} onClick={() => { setUnlocked(false); setUnlockedPassphrase(''); setData(null); setNotice(''); setError(''); }}>
+          Lock settings
         </button>
       </div>
     </form>
