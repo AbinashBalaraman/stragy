@@ -6,6 +6,7 @@ import type { BacktestOptions } from '../backtest/engine';
 import type { GeneratedCacheScanScope, UniverseScanResponse } from '../backtest/scanner';
 import type { StageGeneratedDemoCacheOptions } from '../backtest/demoCacheSnapshot';
 import type { MarketSnapshot } from '../backtest/marketSnapshot';
+import { MarketDataError } from '../data/marketSeries';
 export interface BacktestPayload { kind?: 'backtest'; strategy: StrategyAST; bars: OHLCVBar[]; provenance?: unknown; options?: BacktestOptions; }
 export interface ScanPayload { kind: 'scan'; strategy: StrategyAST; universe: string; asOf?: string; mode: 'demo' | 'real'; limit?: number; offset?: number; demoSymbolIds?: number[]; demoCache?: { fixture: StageGeneratedDemoCacheOptions; scope: GeneratedCacheScanScope }; }
 export interface MarketPayload { kind: 'market'; universe: string; asOf?: string; mode: 'demo' | 'real'; }
@@ -68,7 +69,12 @@ export class JobManager {
       record.timer = setTimeout(() => { this.finish(record, 'failed', undefined, { code: 'JOB_TIMEOUT', message: 'Execution deadline exceeded.' }); record.controller.abort(); }, this.options.maxMs ?? 30000);
       const progress = (stage: string) => { if (record.job.status === 'running') record.job.stage = stage.slice(0, 80); };
       const work = Promise.resolve().then(() => { if (record.job.status !== 'running') throw new JobError('JOB_CANCELLED', 'Work cancelled before execution.'); return this.options.executor ? this.options.executor(record.payload, { signal: record.controller.signal, progress }) : this.runWorker(record, progress); });
-      Promise.resolve(work).then(result => this.finish(record, 'succeeded', result), error => this.finish(record, 'failed', undefined, { code: error instanceof JobError ? error.code : 'WORKER_FAILED', message: error instanceof JobError ? error.message : 'The computation worker did not complete.' }));
+      Promise.resolve(work).then(result => this.finish(record, 'succeeded', result), error => {
+        const typed = error instanceof JobError ? error : error instanceof MarketDataError ? new JobError(error.code, error.message) : undefined;
+        this.finish(record, 'failed', undefined, typed
+          ? { code: typed.code, message: typed.message }
+          : { code: 'WORKER_FAILED', message: 'The computation worker did not complete.' });
+      });
     }
   }
   private runWorker(record: Record, progress: (stage: string) => void): Promise<BacktestResponse> {

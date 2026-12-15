@@ -4,7 +4,7 @@ import {MarketDataError} from '../../server/data/marketSeries';
 import {parseScanResult} from '../../shared/contracts/scanner-results';
 import {afterEach,it,expect,vi} from 'vitest';
 import {buildMarketSnapshot} from '../../server/backtest/marketSnapshot';
-import {configureMarketProvider,generateDemoBars,getMarketSeries} from '../../server/data/marketSeries';
+import {configureMarketProvider,generateDemoBars,getMarketSeries,snapshotSeries} from '../../server/data/marketSeries';
 import {NSE_SYMBOLS} from '../../server/data/symbols';
 import {resolveObservedUniverse} from '../../server/data/observedUniverse';
 import {parseMarketSnapshotResult} from '../../shared/contracts/scanner-results';
@@ -15,6 +15,16 @@ function setup(){vi.stubEnv('DATA_MODE','real');vi.stubEnv('MARKET_PROVIDER','no
 it('builds a real-mode snapshot from loaded constituent data without an unrelated cached calendar',async()=>{const symbols=setup(),load=vi.fn(async(id:number)=>generateDemoBars(id));configureMarketProvider({name:'OFFLINE_FIXTURE',load});const r=await buildMarketSnapshot('NIFTY_50','2025-06-03','real');expect(r.coverage).toEqual({requested:2,succeeded:2,unavailable:0});expect(load.mock.calls.map(c=>c[0]).sort()).toEqual(symbols.map(s=>s.id).sort());expect(()=>getMarketSeries(NSE_SYMBOLS[0].id)).toThrow();expect(r.movers?.availableTradingSessions?.[0].date).toBe('2025-06-03');expect(r.movers?.availableTradingSessions?.length).toBe(250);expect(parseMarketSnapshotResult(r).status).toBe('complete');});
 it('returns honest unavailable coverage even when no calendar dataset was loaded',async()=>{setup();configureMarketProvider({name:'OFFLINE_FIXTURE',load:async()=>{throw Error('Fixture unavailable');}});const r=await buildMarketSnapshot('NIFTY_50',undefined,'real');expect(r.status).toBe('unavailable');expect(r.coverage).toEqual({requested:2,succeeded:0,unavailable:2});expect(r.movers?.availableTradingSessions).toEqual([]);parseMarketSnapshotResult(r);});
 it('builds calendar choices only from unique observed dates and rejects invalid input',()=>{const dates=tradingSessionsFromDates(['2025-01-03','2025-01-02','2025-01-03'],'real');expect(dates.map(d=>d.date)).toEqual(['2025-01-03','2025-01-02']);expect(dates[0].isLatest).toBe(true);expect(()=>tradingSessionsFromDates(['2025-02-30'],'real')).toThrow();expect(()=>tradingSessionsFromDates([],'real',0)).toThrow();});
+
+it('keeps provider-certified daily freshness after the in-memory TTL while still flagging raw stale bars', () => {
+  const bars = [{ date: '2024-01-02', timestamp: Date.parse('2024-01-02T00:00:00+05:30'), open: 100, high: 102, low: 99, close: 101, volume: 1000 }];
+  const evidence = { source: 'ANGEL_SMARTAPI', adjustment: 'provider adjusted', freshness: 'same-day-broker-close', calendarVersion: 'provider-observed-sessions', warnings: [] };
+  const fetchedAt = new Date(Date.now() - 10 * 60_000).toISOString();
+  const certified = snapshotSeries(1, bars, { mode: 'real' }, 'real', fetchedAt, evidence);
+  expect(certified.provenance.freshness).toBe('same-day-broker-close');
+  const raw = snapshotSeries(1, bars, { mode: 'real' }, 'real', fetchedAt);
+  expect(raw.provenance.freshness).toBe('stale-observation');
+});
 
 it('preserves the latest cooldown across constituent failures through both client parsers', async () => {
   const [first] = setup();
