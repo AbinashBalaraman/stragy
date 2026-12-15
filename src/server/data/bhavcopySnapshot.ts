@@ -1,4 +1,4 @@
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { gzip, gunzip } from 'node:zlib';
 import type { SymbolMeta } from '../../shared/strategy/types';
 import { MarketDataError, snapshotSeries, validateDate, type MarketSeries, type ProviderEvidence } from './marketSeries';
 import { loadBhavcopyWindow, type BhavcopyWindow } from './bhavcopy';
@@ -32,6 +32,13 @@ const IST_OFFSET_MS = 19_800_000;
 const CONTINUITY_TOLERANCE = 0.01;
 const MAX_OVERLAY_SESSIONS = 60;
 const MAX_STALE_GAP_DAYS = 7;
+
+function gzipBuffer(input: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => gzip(input, { level: 6 }, (error, result) => error ? reject(error) : resolve(result)));
+}
+function gunzipBuffer(input: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => gunzip(input, (error, result) => error ? reject(error) : resolve(result)));
+}
 
 let pgPool: import('pg').Pool | null = null;
 let pgReady: Promise<import('pg').Pool | null> | null = null;
@@ -111,7 +118,7 @@ export async function loadBhavcopySnapshot(): Promise<BhavcopySnapshot | undefin
         const payload = result.rows[0]?.payload;
         if (!payload) return undefined;
         const compressed = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
-        const parsed = JSON.parse(gunzipSync(compressed).toString('utf8')) as unknown;
+        const parsed = JSON.parse((await gunzipBuffer(compressed)).toString('utf8')) as unknown;
         if (!validSnapshot(parsed)) return undefined;
         cachedSnapshot = parsed;
         return parsed;
@@ -127,7 +134,7 @@ export async function saveBhavcopySnapshot(snapshot: BhavcopySnapshot): Promise<
   const pool = await postgresPool();
   if (!pool) return;
   await ensureBhavcopySchema();
-  const payload = gzipSync(Buffer.from(JSON.stringify(snapshot), 'utf8'), { level: 9 });
+  const payload = await gzipBuffer(Buffer.from(JSON.stringify(snapshot), 'utf8'));
   await pool.query(
     `INSERT INTO ${TABLE} (id, updated_at, last_date, sessions, symbols, payload)
      VALUES ('nse', now(), $1, $2, $3, $4)
