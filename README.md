@@ -13,6 +13,10 @@ To start directly from the builder, open **Conversation** and ask **Backtest my 
 
 Historical scanner runs and **Re-Simulate** retain the instrument and cutoff. Compare the dataset checksum before comparing performance; a provider can revise history. Unavailable data is not a zero-match result.
 
+## Research agent (when external AI is enabled)
+
+When a verified free OpenRouter model is configured, **Conversation** is a persistent, tool-using research agent. Threads are stored server-side (Postgres on the hosted deployment), carry the full conversation and tool history across turns, and can edit the Builder draft, load and edit the strategy from a completed run as a new draft, run scans and backtests, manage saved strategies, navigate the app and accept chart images directly through a vision-capable free model. Every number comes from the same validated tools and engine as the UI; completed runs stay immutable and there are no order tools. See [docs/agent-chat.md](docs/agent-chat.md). Without external AI the local browser conversation below remains in place.
+
 ## What the conversation remembers
 
 - This browser stores up to 40 text messages for each of the active and immediately preceding chats, plus validated screen rules, source mode, cutoff and selected stock when available. **Inspect context** shows what is active. **Forget context** removes the active screen and pending review but keeps the transcript. **Delete this chat** removes the active conversation. Saved strategies are separate.

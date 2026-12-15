@@ -9,7 +9,7 @@ export type VisitorAction =
   | {kind:'forget-context'}
   | {kind:'restore-chat'}
   | {kind:'navigate'; view:VisitorView; resultTab?:'overview'|'compare'|'robustness'|'costs'|'trades'; section?:'risk'|'indicators'|'entry'|'exit'|'costs'|'import'; hint?:string}
-  | {kind:'library'; operation:'load'|'duplicate'|'restore'|'rename';name:string;revision?:number;newName?:string}
+  | {kind:'library'; operation:'load'|'duplicate'|'restore'|'rename'|'delete';name:string;revision?:number;newName?:string}
   | {kind:'save-strategy'; name?:string}
   | {kind:'save-tested';name?:string}
   | {kind:'analytics'; selection: VisitorAnalyticsSelection}

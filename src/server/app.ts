@@ -32,6 +32,9 @@ import { parseBacktestResult } from '../shared/contracts/research';
 import { SimulationInputError } from './backtest/engine';
 import type { BacktestResponse, StrategyAST } from '../shared/strategy/types';
 import { researchChat } from './ai/researchChat';
+import { AgentError, runAgentTurn } from './ai/agent';
+import { openAgentThreadStore, toPublicThread, type AgentThreadStore } from './ai/agentThreads';
+import { AgentChatRequestSchema, AgentClientIdSchema, AgentThreadCreateSchema, AgentThreadIdSchema } from '../shared/contracts/agent-chat';
 import { resolveObservedUniverse } from './data/observedUniverse';
 
 export class ApiFailure extends Error {
@@ -43,7 +46,7 @@ const BacktestRequest = z.object({ strategy: z.unknown(), requireDemo: z.literal
 const ScanRequest = z.object({ universe: z.string().max(40).default('NIFTY_50'), strategyJson: z.unknown().optional(), strategy: z.unknown().optional(), limit: z.number().int().min(1).max(100).default(35), date: DateSchema, asOf: DateSchema });
 export interface JobView { id: string; status: string; kind?: string; result?: unknown; error?: unknown; }
 export interface AppJobService { enqueue: (payload: ResearchPayload, key?: string) => JobView; get: (id: string) => JobView | undefined; cancel: (id: string) => unknown; shutdown?: () => Promise<void>; }
-export interface AppDependencies { fixtureLab?: import('./data/fixtureLab').FixtureLab; config?: RuntimeConfig; enableVite?: boolean; jobs?: AppJobService; repository?: ResearchRepository; aiSettings?: AISettingsStore; }
+export interface AppDependencies { fixtureLab?: import('./data/fixtureLab').FixtureLab; config?: RuntimeConfig; enableVite?: boolean; jobs?: AppJobService; repository?: ResearchRepository; aiSettings?: AISettingsStore; agentThreads?: AgentThreadStore; }
 function parse<T>(schema: z.ZodType<T>, input: unknown): T { const r = schema.safeParse(input); if (!r.success) throw new ApiFailure(422, 'VALIDATION_FAILED', 'Input validation failed', r.error.issues.map(i => ({ path: i.path.join('.'), message: i.message }))); return r.data; }
 function executable(raw: unknown): StrategyAST { const r = validateStrategy(raw); if (!r.success || !r.data) throw new ApiFailure(422, 'INVALID_STRATEGY', 'Strategy is invalid or unsupported', r.errors); return r.data; }
 function tokenMatches(actual: string, expected: string): boolean { const a = Buffer.from(actual), b = Buffer.from(expected); return a.length === b.length && timingSafeEqual(a, b); }
@@ -66,6 +69,12 @@ export async function createApp(deps: AppDependencies = {}) {
     databaseUrl: process.env.DATABASE_URL?.trim() || undefined,
     filePath: config.STORAGE_MODE === 'local-file' && config.STORAGE_PATH
       ? path.join(path.dirname(config.STORAGE_PATH), 'ai-settings.json')
+      : undefined,
+  });
+  const agentThreads = deps.agentThreads ?? await openAgentThreadStore({
+    databaseUrl: process.env.DATABASE_URL?.trim() || undefined,
+    filePath: config.STORAGE_MODE === 'local-file' && config.STORAGE_PATH
+      ? path.join(path.dirname(config.STORAGE_PATH), 'chat-threads.json')
       : undefined,
   });
   const clients = new Map<string, { time: number; count: number }>();
@@ -137,7 +146,14 @@ export async function createApp(deps: AppDependencies = {}) {
     if (aiGate()) return openRouterConsent.run(privateChatReady() ? 'allowed' : 'disabled', next);
     next();
   });
-  app.use(express.json({ limit: config.MAX_BODY_BYTES }));
+  // The research agent accepts a bounded chart image data URL (up to 5 MiB
+  // binary), so its route has a larger JSON ceiling than the rest of the API.
+  const baseJson = express.json({ limit: config.MAX_BODY_BYTES });
+  const agentJson = express.json({ limit: 8 * 1024 * 1024 });
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api/v2/agent/')) return agentJson(req, res, next);
+    return baseJson(req, res, next);
+  });
   app.get('/api/v2/capabilities', wrap(async (_req, res) => res.json({ schemaVersion: 2, mode: config.DATA_MODE, demo: config.DATA_MODE === 'demo', engineVersion: 'stragy-next-open-v2', executionPolicy: 'next_open_long_cash_v1', timeframes: ['1D'], directions: ['LONG'], orders: ['MARKET'], liveTrading: false, realDataConfigured: config.MARKET_PROVIDER !== 'none', marketProvider: config.MARKET_PROVIDER, marketProviderConfigured: config.MARKET_PROVIDER === 'yahoo' ? true : config.MARKET_PROVIDER === 'angel' ? isSmartApiConfigured() : config.MARKET_PROVIDER === 'fyers' ? Boolean(process.env.FYERS_ACCESS_TOKEN?.trim()) : false, dataDescription: config.DATA_MODE === 'demo' ? 'Generated demo data' : config.MARKET_PROVIDER === 'angel' ? 'Broker-sourced Angel One daily OHLCV; end-of-day, redistribution entitlement unverified' : config.MARKET_PROVIDER === 'fyers' ? 'Broker-sourced Fyers daily OHLCV; end-of-day, redistribution entitlement unverified' : 'Observed public daily OHLCV, delayed/end-of-day, not exchange tick streaming', persistence: config.STORAGE_MODE, jobs: !!deps.jobs, ai: getAIStatus(), limitations: ['Real data entitlement, instrument metadata, calendars, and fee schedules require verification.', 'Research only. No broker orders are submitted.'] })));
   app.get('/api/symbols', wrap(async (_req, res) => {
     if (config.DATA_MODE === 'demo') return res.json({ success: true, symbols: ALL_SYMBOLS, mode: 'demo', membershipBasis: 'illustrative' });
@@ -323,6 +339,72 @@ export async function createApp(deps: AppDependencies = {}) {
     const controller = new AbortController();
     res.once('close', () => { if (!res.writableEnded) controller.abort(); });
     res.json(await runMarketCommand({...input,fixtureLab:deps.fixtureLab,allowPlanning:planning,key,jobs:deps.jobs,signal:controller.signal}));
+  }));
+  // Persistent, tool-using research agent. Threads are scoped to the browser's
+  // anonymous client id; completed runs remain immutable and actions execute
+  // through the same browser callbacks as the UI.
+  app.get('/api/v2/agent/threads', wrap(async (req, res) => {
+    const clientId = parse(AgentClientIdSchema, req.query.clientId);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ threads: await agentThreads.list(clientId) });
+  }));
+  app.post('/api/v2/agent/threads', wrap(async (req, res) => {
+    const input = parse(AgentThreadCreateSchema, req.body);
+    res.setHeader('Cache-Control', 'no-store');
+    const created = await agentThreads.create(input.clientId, input.title);
+    res.status(201).json({ thread: toPublicThread(created) });
+  }));
+  app.get('/api/v2/agent/threads/:id', wrap(async (req, res) => {
+    const clientId = parse(AgentClientIdSchema, req.query.clientId);
+    const id = parse(AgentThreadIdSchema, req.params.id);
+    const thread = await agentThreads.get(clientId, id);
+    if (!thread) throw new ApiFailure(404, 'THREAD_NOT_FOUND', 'Conversation not found for this browser.');
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ thread: toPublicThread(thread) });
+  }));
+  app.delete('/api/v2/agent/threads/:id', wrap(async (req, res) => {
+    const clientId = parse(AgentClientIdSchema, req.query.clientId);
+    const id = parse(AgentThreadIdSchema, req.params.id);
+    const deleted = await agentThreads.delete(clientId, id);
+    if (!deleted) throw new ApiFailure(404, 'THREAD_NOT_FOUND', 'Conversation not found for this browser.');
+    res.json({ success: true });
+  }));
+  app.post('/api/v2/agent/chat', wrap(async (req, res) => {
+    const input = parse(AgentChatRequestSchema, req.body);
+    res.setHeader('Cache-Control', 'no-store');
+    if (!privateChatReady()) throw new ApiFailure(503, 'AI_UNAVAILABLE', 'The research agent needs an unlocked free-only OpenRouter model. Nothing was sent.');
+    try {
+      const response = await runAgentTurn(input, {
+        threads: agentThreads,
+        executeBacktest: async (request) => {
+          const result = await runPrepared(await prepareRun({
+            strategy: request.strategy,
+            ...(request.start ? { start: request.start } : {}),
+            ...(request.end ? { end: request.end } : {}),
+            ...(request.asOf ? { asOf: request.asOf } : {}),
+            ...(request.initialCapital ? { initialCapital: request.initialCapital } : {}),
+          }));
+          return result;
+        },
+        executeScan: async (request) => {
+          const payload = await scanPayload({
+            strategy: request.strategy,
+            universe: request.universe,
+            ...(request.asOf ? { asOf: request.asOf, date: request.asOf } : {}),
+            limit: request.limit ?? 35,
+          });
+          if (deps.jobs) return await waitResult(deps.jobs.enqueue(payload).id);
+          if (config.NODE_ENV === 'test') return await scanUniverseAsync(payload.strategy, payload.universe, { asOf: payload.asOf, mode: payload.mode, limit: payload.limit });
+          throw new ApiFailure(503, 'JOB_RUNNER_UNAVAILABLE', 'Scan worker unavailable.');
+        },
+        loadRun: (runId) => repository.getRun(runId),
+        saveModel: async (model) => { await aiSettings.save({ provider: 'openrouter', model }, process.env); },
+      });
+      res.json(response);
+    } catch (error) {
+      if (error instanceof AgentError) throw new ApiFailure(error.status, error.code, error.message);
+      throw error;
+    }
   }));
   app.post('/api/v2/research-chat', wrap(async (req, res) => {
     if (!aiGate()) return res.json(await researchChat(req.body));

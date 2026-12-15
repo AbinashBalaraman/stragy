@@ -19,6 +19,8 @@ import { AppShell, type AppView } from './components/layout/AppShell';
 import { SymbolSearchSelector } from './components/layout/SymbolSearchSelector';
 import { commitStrategyLibrary, getSavedStrategy, readStrategyLibrary } from './client/strategyLibrary';
 import { AiCopilotDock } from './components/chat/AiCopilotDock';
+import { AgentChatDock } from './components/chat/AgentChatDock';
+import { parseBacktestResult } from './shared/contracts/research';
 import { StrategyBuilder } from './components/strategy/StrategyBuilder';
 import { ResultsDashboard } from './components/results/ResultsDashboard';
 import { MarketScannerView } from './components/scanner/MarketScannerView';
@@ -93,6 +95,15 @@ export default function App() {
   const [runError, setRunError] = useState('');
   const [saveStatus, setSaveStatus] = useState('Saving');
   const [newChat, setNewChat] = useState(0);
+  const [agentReady, setAgentReady] = useState(false);
+  useEffect(() => {
+    let active = true;
+    fetch('/api/ai/status', { mode: 'same-origin', redirect: 'error', cache: 'no-store' })
+      .then(response => response.ok ? response.json() : null)
+      .then(status => { if (active && status?.privateChatAvailable === true) setAgentReady(true); })
+      .catch(() => { /* keep the local conversation when status is unavailable */ });
+    return () => { active = false; };
+  }, []);
   const owner = useRef(new RequestOwner());
   const controller = useRef<AbortController | null>(null);
 
@@ -187,6 +198,24 @@ export default function App() {
     await commitStrategyLibrary(localStorage, current.revision, {type:'saveAs', strategy:draft, name:draft.name});
     return { name: draft.name };
   };
+  const showAgentRun = async (runId: string) => {
+    const response = await fetch('/api/v2/backtests/' + encodeURIComponent(runId), { mode: 'same-origin', redirect: 'error', cache: 'no-store' });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.error?.message ?? 'That completed run could not be loaded.');
+    }
+    const body = await response.json();
+    const result = parseBacktestResult(body.result);
+    invalidateRun();
+    compactOrPending.current = false;
+    setFailed(null); setRunError(''); setAnalyticsView(undefined); setMatrixRequest(undefined);
+    setShelf(previous => consolidateComparisonRuns(result, previous).slice(0, 8));
+    setRecent(previous => consolidateComparisonRuns(result, previous).slice(0, 2));
+    setResultTab('overview');
+    setBacktestResult(result);
+    setRunDraftSignature(null);
+    return { ticker: result.symbol.ticker, asOf: result.bars.at(-1)?.date };
+  };
   const handleLoadStrategy = (input: StrategyAST) => { try {changeStrategy(snapshotStrategy(input)); setActiveTab('builder'); return true;} catch(e) {setRunError((e as Error).message); return false;} };
   const exportDraft = () => {
     const blob = new Blob([JSON.stringify(strategy, null, 2)], { type: 'application/json' });
@@ -255,10 +284,13 @@ export default function App() {
         ? 'Loaded “' + selected.name + '” into Builder. Undo last draft change is available.' : 'This saved draft could not be loaded.';
       const op = action.operation === 'rename' ? {type:'rename' as const, id:entry.id, name:action.newName!}
         : action.operation === 'duplicate' ? {type:'duplicate' as const,id:entry.id,revision:action.revision}
+        : action.operation === 'delete' ? {type:'delete' as const,id:entry.id}
         : {type:'restore' as const,id:entry.id};
       await commitStrategyLibrary(localStorage,state.revision,op);
       return action.operation === 'rename' ? 'Renamed the saved copy to “' + action.newName + '”. Previous revisions retained.'
-        : action.operation === 'duplicate' ? 'Duplicated “' + selected.name + '” in My Strategies.' : 'Restored “' + selected.name + '” from trash.';
+        : action.operation === 'duplicate' ? 'Duplicated “' + selected.name + '” in My Strategies.'
+        : action.operation === 'delete' ? 'Moved “' + selected.name + '” to trash. All revisions remain until restored.'
+        : 'Restored “' + selected.name + '” from trash.';
     }
     if (action.kind==='analytics' || action.kind==='save-tested') {
       const last=recent[0];
@@ -447,23 +479,35 @@ export default function App() {
       )}
       <div hidden={activeTab !== 'chat'} style={activeTab === 'chat' ? undefined : {display:'none'}}
         className="flex min-h-0 flex-1 flex-col">
-        <AiCopilotDock
-          scannerScope={scannerScope} onOpenScanner={openScanner} scannerRow={scannerRow} onResetScanner={resetScanner}
-          onComparisonDraft={runId=>{
-            if (compactOrPending.current || failed || isLoading || !backtestResult) return;
-            const source=resolveVisitorComparison({baselineRunId:backtestResult.backtestId,requestId:++viewSerial.current,selection:{operation:'inspect',runId}},backtestResult,comparisonResults);
-            if (source.ok && source.target && source.target.symbol.id===source.target.strategy.universe.symbolId) return source.target;
-          }}
-          onVisitorAction={onVisitorAction} recentRuns={recent} onCompactBacktest={() => {compactOrPending.current=true;}}
-          variant="full" strategy={strategy} symbols={symbols} dataMode={dataMode} newConversationSignal={newChat}
-          onApplyVariation={input => { changeStrategy(snapshotStrategy(input)); return true; }}
-          onResearchBacktest={(input, asOf) => runSnapshot(input, 'Chat', asOf ? scannerBacktestOptions(asOf) : {})}
-          onOpenDetails={selectRun} onSaveStrategy={saveToLibrary} onCancelResearch={() => {
-            invalidateRun();
-            // A discarded chat review cannot be resumed from Analytics.
-            setFailed(previous => previous?.source === 'Chat' ? null : previous);
-          }}
-        />
+        {agentReady ? (
+          <AgentChatDock
+            strategy={strategy} symbols={symbols} dataMode={dataMode}
+            lastResult={backtestResult} recentRuns={recent} newConversationSignal={newChat}
+            onApplyStrategy={input => { try { changeStrategy(snapshotStrategy(input)); return true; } catch { return false; } }}
+            onShowRun={showAgentRun}
+            onSaveStrategy={async (input, name) => saveToLibrary(name ? { ...snapshotStrategy(input), name } : snapshotStrategy(input))}
+            onVisitorAction={onVisitorAction}
+            onNavigate={navigate}
+          />
+        ) : (
+          <AiCopilotDock
+            scannerScope={scannerScope} onOpenScanner={openScanner} scannerRow={scannerRow} onResetScanner={resetScanner}
+            onComparisonDraft={runId=>{
+              if (compactOrPending.current || failed || isLoading || !backtestResult) return;
+              const source=resolveVisitorComparison({baselineRunId:backtestResult.backtestId,requestId:++viewSerial.current,selection:{operation:'inspect',runId}},backtestResult,comparisonResults);
+              if (source.ok && source.target && source.target.symbol.id===source.target.strategy.universe.symbolId) return source.target;
+            }}
+            onVisitorAction={onVisitorAction} recentRuns={recent} onCompactBacktest={() => {compactOrPending.current=true;}}
+            variant="full" strategy={strategy} symbols={symbols} dataMode={dataMode} newConversationSignal={newChat}
+            onApplyVariation={input => { changeStrategy(snapshotStrategy(input)); return true; }}
+            onResearchBacktest={(input, asOf) => runSnapshot(input, 'Chat', asOf ? scannerBacktestOptions(asOf) : {})}
+            onOpenDetails={selectRun} onSaveStrategy={saveToLibrary} onCancelResearch={() => {
+              invalidateRun();
+              // A discarded chat review cannot be resumed from Analytics.
+              setFailed(previous => previous?.source === 'Chat' ? null : previous);
+            }}
+          />
+        )}
       </div>
     </AppShell>
   );
