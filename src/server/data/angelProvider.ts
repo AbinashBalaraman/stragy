@@ -58,9 +58,13 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 async function pace(signal: AbortSignal): Promise<void> {
   const slot = paceQueue.then(async () => {
-    // A 403 rate-limit is shared across the client: stop issuing requests
-    // until the cooldown expires instead of hammering and extending the block.
-    const wait = Math.max(0, Math.max(nextCandleAt, cooldownUntil) - Date.now());
+    // A 403 rate-limit is shared across the client. Fail fast during the
+    // cooldown instead of waiting inside every symbol (which would let one
+    // throttled scan run past the job deadline) or hammering the broker.
+    if (cooldownUntil > Date.now()) {
+      throw new MarketDataError('PROVIDER_RATE_LIMITED', 'Angel One is rate limiting candle requests. Try again shortly.', cooldownUntil);
+    }
+    const wait = Math.max(0, nextCandleAt - Date.now());
     if (wait) await sleep(wait, signal);
     nextCandleAt = Math.max(Date.now(), nextCandleAt) + CANDLE_SPACING_MS;
   });
