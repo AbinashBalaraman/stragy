@@ -72,11 +72,11 @@ const toolArgs = {
   edit_strategy: z.strictObject({
     summary: z.string().trim().min(1).max(500),
     instruction: z.string().trim().min(1).max(400).optional(),
-    replacement: z.record(z.string(), z.unknown()).optional(),
-    patch: z.record(z.string(), z.unknown()).optional(),
+    replacement: z.looseObject({}).optional(),
+    patch: z.looseObject({}).optional(),
   }),
   run_backtest: z.strictObject({
-    strategy: z.record(z.string(), z.unknown()).optional(),
+    strategy: z.looseObject({}).optional(),
     ticker: z.string().trim().min(1).max(40).optional(),
     symbolId: z.number().int().positive().optional(),
     start: isoDate.optional(),
@@ -85,7 +85,7 @@ const toolArgs = {
     initialCapital: z.number().finite().min(100).max(1_000_000_000).optional(),
   }),
   run_scan: z.strictObject({
-    strategy: z.record(z.string(), z.unknown()).optional(),
+    strategy: z.looseObject({}).optional(),
     universe: z.string().trim().min(1).max(40).optional(),
     asOf: isoDate.optional(),
     limit: z.number().int().min(1).max(100).optional(),

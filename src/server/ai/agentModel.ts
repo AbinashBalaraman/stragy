@@ -194,9 +194,9 @@ export async function callAgentModel(
     if (!response.ok) {
       try { await response.body?.cancel?.(); } catch { /* release best-effort */ }
       if (response.status === 429) return fail('http_error', openRouterLimit(response.headers), 429);
-      return fail('http_error', response.status === 403
-        ? 'AI provider refused access (HTTP 403). Check the configured key\'s model permissions. No alternate or paid model was used.'
-        : `AI provider returned HTTP ${response.status ?? 'error'}.`, response.status);
+      if (response.status === 403) return fail('http_error', 'AI provider refused access (HTTP 403). Check the configured key\'s model permissions. No alternate or paid model was used.', 403);
+      if (response.status === 422) return fail('http_error', 'AI provider rejected the request as unprocessable (HTTP 422). The selected model or its upstream provider could not process this input — for a chart image, try another vision model in the model picker. Nothing was changed or run.', 422);
+      return fail('http_error', `AI provider returned HTTP ${response.status ?? 'error'}.`, response.status);
     }
     let raw: string;
     try {
