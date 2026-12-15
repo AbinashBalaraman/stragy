@@ -5,6 +5,7 @@ import { OHLCVBar } from '../../shared/strategy/types';
 import { getSymbolById, NSE_SYMBOLS } from './symbols';
 import { tradingSessionsFromDates } from './realMarketData';
 import { getDataMode,getMarketSeries,validateDate,MarketDataError } from './marketSeries';
+import { serverPublicIp } from './publicIp';
 
 // Angel One NSE Symbol to Token Mapping for Nifty 50, Indices & Top Equities
 export const SMARTAPI_TOKEN_MAP: Record<string, { token: string; exchange: string; symbol: string }> = {
@@ -247,6 +248,11 @@ export async function getSmartApiSession(): Promise<SmartApiSession | null> {
       totp: totp
     };
 
+    const publicIp = await serverPublicIp();
+    if (!publicIp) {
+      lastAuthErrorMessage = 'Could not determine this server\'s public IP for Angel One SmartAPI. Set ANGEL_PUBLIC_IP.';
+      return null;
+    }
     const res = await safeFetchJson('https://apiconnect.angelbroking.com/rest/auth/angelbroking/user/v1/loginByPassword', {
       method: 'POST',
       headers: {
@@ -254,7 +260,7 @@ export async function getSmartApiSession(): Promise<SmartApiSession | null> {
         'X-UserType': 'USER',
         'X-SourceID': 'WEB',
         'X-ClientLocalIP': '192.168.1.1',
-        'X-ClientPublicIP': '106.193.147.98',
+        'X-ClientPublicIP': publicIp,
         'X-MACAddress': 'fe80::1',
         'X-PrivateKey': creds.apiKey
       },
@@ -314,6 +320,8 @@ export async function fetchSmartApiCandles(ticker: string, days: number = 365): 
   };
 
   try {
+    const publicIp = await serverPublicIp();
+    if (!publicIp) return null;
     const res = await safeFetchJson('https://apiconnect.angelbroking.com/rest/secure/angelbroking/historical/v1/getCandleData', {
       method: 'POST',
       headers: {
@@ -322,7 +330,7 @@ export async function fetchSmartApiCandles(ticker: string, days: number = 365): 
         'X-UserType': 'USER',
         'X-SourceID': 'WEB',
         'X-ClientLocalIP': '192.168.1.1',
-        'X-ClientPublicIP': '106.193.147.98',
+        'X-ClientPublicIP': publicIp,
         'X-MACAddress': 'fe80::1',
         'X-PrivateKey': creds.apiKey
       },
@@ -371,6 +379,8 @@ export async function fetchSmartApiLtp(ticker: string): Promise<{ ltp: number; c
   const creds = getSmartApiCredentials();
 
   try {
+    const publicIp = await serverPublicIp();
+    if (!publicIp) return null;
     const res = await safeFetchJson('https://apiconnect.angelbroking.com/rest/secure/angelbroking/market/v1/quote', {
       method: 'POST',
       headers: {
@@ -379,7 +389,7 @@ export async function fetchSmartApiLtp(ticker: string): Promise<{ ltp: number; c
         'X-UserType': 'USER',
         'X-SourceID': 'WEB',
         'X-ClientLocalIP': '192.168.1.1',
-        'X-ClientPublicIP': '106.193.147.98',
+        'X-ClientPublicIP': publicIp,
         'X-MACAddress': 'fe80::1',
         'X-PrivateKey': creds.apiKey
       },
@@ -1337,4 +1347,3 @@ export function getBasisAndCalendarSpreads(): BasisSpreadItem[] {
     };
   });
 }
-

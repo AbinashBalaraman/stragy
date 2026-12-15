@@ -64,6 +64,16 @@ first request after a cold start pays that download (about 7 seconds in testing)
 `/api/smartapi/status` shows `configured: true` when all four values are present;
 it never authenticates or prints the client code.
 
+Angel One SmartAPI validates the `X-ClientPublicIP` header against the public
+IP making the request. Stragy resolves the host's current egress IP at runtime
+(and caches it for five minutes) instead of sending a fixed address. If the
+host has a stable egress IP or echo services are unreachable, set
+`ANGEL_PUBLIC_IP=<public-ip>` explicitly. A mismatch or a genuine rate limit
+used to surface as the broker's misleading HTTP 403 "Access denied because of
+exceeding access rate"; Stragy now maps that to a clear provider error. On
+Render free instances the outbound IP may change on restart, so the runtime
+resolution is preferred over a hard-coded value.
+
 Angel data is broker-sourced. Confirm that your Angel entitlement permits the
 public display/redistribution you intend. Stragy labels the source
 `ANGEL_SMARTAPI` and warns that adjustment is provider-observed, not

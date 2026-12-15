@@ -4,6 +4,7 @@ import { resolveAngelInstrument, type AngelInstrument } from './angelSymbols';
 import { MarketDataError, type MarketProvider, type ProviderObservation } from './marketSeries';
 import { cachedEvidence, readDailyCache, writeDailyCache } from './dailyCache';
 import { getSymbolById } from './symbols';
+import { serverPublicIp } from './publicIp';
 
 /**
  * Angel One SmartAPI daily-candle provider.
@@ -76,15 +77,20 @@ function timedSignal(signal: AbortSignal, timeoutMs: number): { signal: AbortSig
   };
 }
 
-function mapError(response: Response, payload: any): never {
-  const message = typeof payload?.message === 'string' ? payload.message : '';
+function mapError(response: Response, payload: any, rawText = ''): never {
+  const message = typeof payload?.message === 'string' && payload.message
+    ? payload.message
+    : rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
   // Angel returns 403 "Access denied because of exceeding access rate" when the
   // per-client candle budget is exhausted. A 60s cooldown stops a cascade.
   if (response.status === 429 || /exceed(?:ing)?\s+access\s+rate|rate\s+limit/i.test(message)) {
     throw new MarketDataError('PROVIDER_RATE_LIMITED', 'Angel One is rate limiting candle requests. Try again shortly.', Date.now() + 60_000);
   }
-  if (response.status === 401 || response.status === 403 || /invalid\s+(?:token|session)|auth(?:entication)?\s+failed|login\s+failed|api\s*key/i.test(message)) {
+  if (response.status === 401 || /invalid\s+(?:token|session)|auth(?:entication)?\s+failed|login\s+failed|api\s*key/i.test(message)) {
     throw new MarketDataError('PROVIDER_AUTH_FAILED', 'Angel One rejected the request. Check the SMARTAPI/ANGEL credentials and IP whitelist.');
+  }
+  if (response.status === 403) {
+    throw new MarketDataError('PROVIDER_UNAVAILABLE', `Angel One rejected the request (HTTP 403${message ? `: ${message}` : ''}). Check the SmartAPI app's IP restriction and ANGEL_PUBLIC_IP.`);
   }
   throw new MarketDataError(
     'PROVIDER_UNAVAILABLE',
@@ -104,6 +110,10 @@ async function fetchAngelCandles(instrument: AngelInstrument, signal: AbortSigna
     );
   }
   const credentials = getSmartApiCredentials();
+  const publicIp = await serverPublicIp();
+  if (!publicIp) {
+    throw new MarketDataError('PROVIDER_AUTH_FAILED', 'Could not determine this server\'s public IP for Angel One SmartAPI. Set ANGEL_PUBLIC_IP.');
+  }
   const to = Date.now();
   const from = to - HISTORY_DAYS * 86_400_000;
   const timeout = timedSignal(signal, CANDLE_TIMEOUT_MS);
@@ -118,7 +128,7 @@ async function fetchAngelCandles(instrument: AngelInstrument, signal: AbortSigna
         'X-UserType': 'USER',
         'X-SourceID': 'WEB',
         'X-ClientLocalIP': '192.168.1.1',
-        'X-ClientPublicIP': '106.193.147.98',
+        'X-ClientPublicIP': publicIp,
         'X-MACAddress': 'fe80::1',
         'X-PrivateKey': credentials.apiKey,
       },
@@ -130,13 +140,14 @@ async function fetchAngelCandles(instrument: AngelInstrument, signal: AbortSigna
         todate: angelDate(to, '15:30'),
       }),
     });
+    const rawText = await response.text();
     let payload: any = null;
     try {
-      payload = await response.json();
+      payload = rawText ? JSON.parse(rawText) : null;
     } catch {
       payload = null;
     }
-    if (!response.ok || !payload?.status || !Array.isArray(payload.data)) mapError(response, payload);
+    if (!response.ok || !payload?.status || !Array.isArray(payload.data)) mapError(response, payload, rawText);
     const today = istDate();
     const includeToday = afterMarketClose();
     const byDate = new Map<string, OHLCVBar>();
