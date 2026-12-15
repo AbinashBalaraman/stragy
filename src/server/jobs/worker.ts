@@ -1,10 +1,8 @@
 import { parentPort, workerData } from 'node:worker_threads';
-import { runBacktest } from '../backtest/engine';
 import { executeScanPayload } from './scanExecutor';
+import { executeBacktestPayload } from './backtestExecutor';
 import { buildMarketSnapshot } from '../backtest/marketSnapshot';
-import { parseBacktestResult } from '../../shared/contracts/research';
 import { redact } from '../config';
-import { sourceCommit } from '../buildInfo';
 import { closeDailyCache } from '../data/dailyCache';
 import type { ResearchPayload } from './manager';
 async function main() {
@@ -23,13 +21,7 @@ async function main() {
     const result = await buildMarketSnapshot(payload.universe, payload.asOf, payload.mode);
     parentPort?.postMessage({ type:'result',result }); return;
   }
-  const result = runBacktest(payload.strategy, payload.bars, payload.options);
-  result.provenance = payload.provenance;
-  result.manifest = { schemaVersion: 2, sourceCommit: sourceCommit(), engineVersion: result.engineVersion, executionPolicy: result.executionPolicy,
-    strategy: result.strategy, data: payload.provenance, initialCapital: result.metrics.initialCapital, seed: payload.options?.seed ?? 42,
-    feeSchedule: payload.options?.feeSchedule?.id ?? 'illustrative-unverified', feeVerified: payload.options?.feeSchedule?.verified ?? false,
-    assumptions: result.warnings, reconciliation: result.reconciliation };
-  parentPort?.postMessage({ type: 'result', result: parseBacktestResult(result) });
+  parentPort?.postMessage({ type: 'result', result: executeBacktestPayload(payload) });
 }
 main().catch(error => {
   const typed = error as { code?: string; message?: string };

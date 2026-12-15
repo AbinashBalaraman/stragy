@@ -61,22 +61,30 @@ async function postgresPool(): Promise<import('pg').Pool | null> {
   return pgReady;
 }
 
+let schemaReady: Promise<void> | null = null;
 /**
  * Create the cache table once on the server process. Workers only read/write
  * existing rows, so they do not pay schema DDL round-trips on every job.
  */
-export async function ensureDailyCacheSchema(): Promise<void> {
-  const pool = await postgresPool();
-  if (!pool) return;
-  await pool.query(`CREATE TABLE IF NOT EXISTS ${TABLE} (
-    source text NOT NULL,
-    symbol_id integer NOT NULL,
-    ticker text NOT NULL,
-    data jsonb NOT NULL,
-    payload text,
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (source, symbol_id)
-  ); ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS payload text;`);
+export function ensureDailyCacheSchema(): Promise<void> {
+  if (schemaReady) return schemaReady;
+  schemaReady = (async () => {
+    const pool = await postgresPool();
+    if (!pool) return;
+    await pool.query(`CREATE TABLE IF NOT EXISTS ${TABLE} (
+      source text NOT NULL,
+      symbol_id integer NOT NULL,
+      ticker text NOT NULL,
+      data jsonb NOT NULL,
+      payload text,
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (source, symbol_id)
+    ); ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS payload text;`);
+  })().catch(error => {
+    schemaReady = null;
+    throw error;
+  });
+  return schemaReady;
 }
 
 export async function closeDailyCache(): Promise<void> {
