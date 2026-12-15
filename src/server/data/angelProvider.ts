@@ -18,10 +18,11 @@ import { serverPublicIp } from './publicIp';
 const CANDLE_ENDPOINT = 'https://apiconnect.angelbroking.com/rest/secure/angelbroking/historical/v1/getCandleData';
 const CANDLE_TIMEOUT_MS = 15_000;
 const LOGIN_TIMEOUT_MS = 15_000;
-// Angel documents 2 candle requests/second and 40/minute; 1.5s sits exactly
-// on the 40/min ceiling and intermittent 403s appear there. Use 2s (~30/min)
-// and share the clock inside this worker; a second process must set its own.
-const CANDLE_SPACING_MS = 2_000;
+// Angel's live candle endpoint throttled full scans even at 2s spacing
+// (~16-20 successful requests before 403 access-rate responses). Pace at
+// 3.2s (~18.75/min) to stay below the effective ceiling; share the clock
+// inside this worker, and cool down on any 403 rate-limit response.
+const CANDLE_SPACING_MS = 3_200;
 const HISTORY_DAYS = 900;
 
 let nextCandleAt = 0;
