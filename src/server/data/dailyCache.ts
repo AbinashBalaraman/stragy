@@ -49,9 +49,11 @@ async function postgresPool(): Promise<import('pg').Pool | null> {
           symbol_id integer NOT NULL,
           ticker text NOT NULL,
           data jsonb NOT NULL,
+          payload text,
           updated_at timestamptz NOT NULL DEFAULT now(),
           PRIMARY KEY (source, symbol_id)
         )`);
+        await client.query(`ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS payload text`);
       } finally { client.release(); }
       pgPool = pool;
       return pool;
@@ -117,10 +119,10 @@ export async function readDailyCache(
     const pool = await postgresPool();
     if (!pool) return undefined;
     const result = await pool.query(
-      `SELECT data FROM ${TABLE} WHERE source = $1 AND symbol_id = $2 AND ticker = $3`,
+      `SELECT COALESCE(payload, data::text) AS raw FROM ${TABLE} WHERE source = $1 AND symbol_id = $2 AND ticker = $3`,
       [source, id, ticker],
     );
-    const value = result.rows[0]?.data;
+    const value = result.rows[0]?.raw;
     if (!value) return undefined;
     const parsed = typeof value === 'string' ? JSON.parse(value) : value;
     const valid = validCached(parsed, source, ticker, now);
@@ -161,9 +163,9 @@ export async function writeDailyCache(
     // Mirror to Postgres so a Render restart/deploy does not force a cold
     // 50-symbol Angel refetch. Best-effort: the file cache still works alone.
     await postgresPool().then(pool => pool?.query(
-      `INSERT INTO ${TABLE} (source, symbol_id, ticker, data, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, now())
-       ON CONFLICT (source, symbol_id) DO UPDATE SET ticker = EXCLUDED.ticker, data = EXCLUDED.data, updated_at = now()`,
+      `INSERT INTO ${TABLE} (source, symbol_id, ticker, data, payload, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, $4, now())
+       ON CONFLICT (source, symbol_id) DO UPDATE SET ticker = EXCLUDED.ticker, data = EXCLUDED.data, payload = EXCLUDED.payload, updated_at = now()`,
       [source, id, ticker, text],
     )).catch(() => undefined);
     const names = (await fs.readdir(directory)).filter(name => /^\d+\.json$/.test(name));
