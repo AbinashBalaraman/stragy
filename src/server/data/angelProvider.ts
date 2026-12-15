@@ -25,6 +25,7 @@ const CANDLE_SPACING_MS = 2_000;
 const HISTORY_DAYS = 900;
 
 let nextCandleAt = 0;
+let cooldownUntil = 0;
 let paceQueue: Promise<unknown> = Promise.resolve();
 
 function istDate(ms = Date.now()): string {
@@ -56,7 +57,9 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 async function pace(signal: AbortSignal): Promise<void> {
   const slot = paceQueue.then(async () => {
-    const wait = Math.max(0, nextCandleAt - Date.now());
+    // A 403 rate-limit is shared across the client: stop issuing requests
+    // until the cooldown expires instead of hammering and extending the block.
+    const wait = Math.max(0, Math.max(nextCandleAt, cooldownUntil) - Date.now());
     if (wait) await sleep(wait, signal);
     nextCandleAt = Math.max(Date.now(), nextCandleAt) + CANDLE_SPACING_MS;
   });
@@ -85,7 +88,8 @@ function mapError(response: Response, payload: any, rawText = ''): never {
   // Angel returns 403 "Access denied because of exceeding access rate" when the
   // per-client candle budget is exhausted. A 60s cooldown stops a cascade.
   if (response.status === 429 || /exceed(?:ing)?\s+access\s+rate|rate\s+limit/i.test(message)) {
-    throw new MarketDataError('PROVIDER_RATE_LIMITED', 'Angel One is rate limiting candle requests. Try again shortly.', Date.now() + 60_000);
+    cooldownUntil = Math.max(cooldownUntil, Date.now() + 60_000);
+    throw new MarketDataError('PROVIDER_RATE_LIMITED', 'Angel One is rate limiting candle requests. Try again shortly.', cooldownUntil);
   }
   if (response.status === 401 || /invalid\s+(?:token|session)|auth(?:entication)?\s+failed|login\s+failed|api\s*key/i.test(message)) {
     throw new MarketDataError('PROVIDER_AUTH_FAILED', 'Angel One rejected the request. Check the SMARTAPI/ANGEL credentials and IP whitelist.');
@@ -149,6 +153,7 @@ async function fetchAngelCandles(instrument: AngelInstrument, signal: AbortSigna
       payload = null;
     }
     if (!response.ok || !payload?.status || !Array.isArray(payload.data)) mapError(response, payload, rawText);
+    cooldownUntil = 0;
     const today = istDate();
     const includeToday = afterMarketClose();
     const byDate = new Map<string, OHLCVBar>();
