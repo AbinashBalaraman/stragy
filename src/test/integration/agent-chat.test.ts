@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../server/app';
 import { parseConfig } from '../../server/config';
 import { MemoryThreadStore } from '../../server/ai/agentThreads';
+import { runAgentTurn } from '../../server/ai/agent';
 import { OPENROUTER_CATALOG, OPENROUTER_FREE_MODEL } from '../../server/ai/openRouterFree';
 import { strategy } from '../fixtures/research';
 
@@ -152,6 +153,30 @@ describe('persistent research agent', () => {
     const stored = await request(app).get('/api/v2/backtests/' + action.runId);
     expect(stored.status).toBe(200);
     expect(stored.body.result.backtestId).toBe(action.runId);
+  });
+
+
+  it('asks once for a tools-disabled closing answer when the tool-step budget is used up', async () => {
+    const bodies: any[] = [];
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === OPENROUTER_CATALOG) return Response.json(catalog);
+      bodies.push(JSON.parse(String(init?.body)));
+      return bodies.length === 1
+        ? toolResponse('read_workspace', {})
+        : textResponse('Final summary after reading the workspace.');
+    });
+    const response = await runAgentTurn({
+      clientId, message: 'Check the workspace', state: state(),
+    }, {
+      env: { AI_PROVIDER: 'openrouter', AI_COST_POLICY: 'free-only', OPENROUTER_API_KEY: key, AI_MODEL: OPENROUTER_FREE_MODEL },
+      fetch: fetch as any, threads: new MemoryThreadStore(), maxSteps: 1,
+    });
+    expect(response.assistantMessage.text).toBe('Final summary after reading the workspace.');
+    expect(response.assistantMessage.toolTrace).toEqual([expect.objectContaining({ name: 'read_workspace', status: 'ok' })]);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toHaveProperty('tools');
+    expect(bodies[1]).not.toHaveProperty('tools');
+    expect(bodies[1]).not.toHaveProperty('tool_choice');
   });
 
   it('sends an attached chart image to a vision model as an image content part', async () => {

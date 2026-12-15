@@ -329,13 +329,13 @@ export function AgentChatDock(props: Props) {
     }
   };
 
-  const executeAction = async (action: AgentAction, baseJson: string): Promise<ActionNote> => {
+  const executeAction = async (action: AgentAction, baseJson: string, chainedWorkspaceChange = false): Promise<ActionNote> => {
     const live = propsRef.current;
     try {
       switch (action.type) {
         case 'apply_strategy': {
           const currentJson = safeStrategyJson(strategyRef.current);
-          if (currentJson !== baseJson) {
+          if (!chainedWorkspaceChange && currentJson !== baseJson) {
             return { ok: false, text: 'Workspace changed while the agent was working, so the draft edit was not applied.' };
           }
           const applied = await live.onApplyStrategy?.(action.strategy);
@@ -438,10 +438,16 @@ export function AgentChatDock(props: Props) {
       ]);
       const notes: ActionNote[] = [];
       let expectedJson = baseJson;
+      let chainedWorkspaceChange = false;
       for (const action of response.assistantMessage.actions ?? []) {
-        const note = await executeAction(action, expectedJson);
+        const note = await executeAction(action, expectedJson, chainedWorkspaceChange);
         notes.push(note);
-        if (action.type === 'apply_strategy' && note.ok) expectedJson = safeStrategyJson(action.strategy);
+        if (action.type === 'apply_strategy' && note.ok) {
+          expectedJson = safeStrategyJson(action.strategy);
+          chainedWorkspaceChange = true;
+        } else if (action.type === 'load_template' && note.ok) {
+          chainedWorkspaceChange = true;
+        }
       }
       if (notes.length) setActionNotes(previous => ({ ...previous, [response.assistantMessage.id]: notes }));
       if (response.assistantMessage.toolTrace?.some(item => item.name === 'change_model' && item.status === 'ok')) {

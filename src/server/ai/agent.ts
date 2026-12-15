@@ -56,7 +56,7 @@ export interface AgentRunDeps {
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_TOOL_RESULT_CHARS = 40_000;
 const MAX_TOOL_TRACE = 24;
-const DEFAULT_MAX_STEPS = 5;
+const DEFAULT_MAX_STEPS = 8;
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
   const ms = Date.parse(value + 'T00:00:00Z');
@@ -706,6 +706,17 @@ export async function runAgentTurn(raw: unknown, deps: AgentRunDeps): Promise<Ag
       persistedTools.push({ role: 'tool', tool_call_id: call.id, name: call.name, content });
     }
     if (result.text.trim() && step === maxSteps - 1) finalText = result.text;
+  }
+
+  if (!failure && !finalText) {
+    // Tool loop ended without a final answer (for example the model used all
+    // steps for tool calls). Ask once more with tools disabled so the user gets
+    // a real summary of completed tool results instead of raw trace names.
+    const closing = await callAgentModel(cfg, {
+      messages: workingMessages, tools: AGENT_TOOL_DEFINITIONS, toolsEnabled: false,
+    }, { fetch: deps.fetch, budget: deps.budget });
+    if (closing.ok) finalText = closing.text;
+    else failure = { code: closing.code, message: closing.message };
   }
 
   if (failure) {

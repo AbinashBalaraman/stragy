@@ -36,6 +36,8 @@ export interface AgentModelToolDefinition {
 export interface AgentModelRequest {
   messages: AgentModelMessage[];
   tools: readonly AgentModelToolDefinition[];
+  /** Final-answer calls omit tools so the model has to answer from completed tool results. */
+  toolsEnabled?: boolean;
 }
 
 export interface AgentModelSuccess {
@@ -95,8 +97,7 @@ export function buildAgentProviderPayload(
   const payload: Record<string, unknown> = {
     model,
     messages: request.messages,
-    tools: request.tools,
-    tool_choice: 'auto',
+    ...(request.toolsEnabled !== false ? { tools: request.tools, tool_choice: 'auto' } : {}),
     temperature: 0.2,
     max_tokens: cfg.maxOutputTokens,
     provider: {
@@ -142,8 +143,9 @@ export async function callAgentModel(
   if (!cfg.ready || cfg.provider !== 'openrouter' || cfg.costPolicy !== 'free-only' || !cfg.model) {
     return fail('not_configured', 'The research agent needs an unlocked, free-only OpenRouter model.');
   }
-  const allowedTools = new Map(request.tools.map(tool => [tool.function.name, tool]));
-  if (!allowedTools.size || allowedTools.size > 32) return fail('not_configured', 'No agent tools are configured.');
+  const toolsEnabled = request.toolsEnabled !== false;
+  const allowedTools = new Map(toolsEnabled ? request.tools.map(tool => [tool.function.name, tool]) : []);
+  if (toolsEnabled && (!allowedTools.size || allowedTools.size > 32)) return fail('not_configured', 'No agent tools are configured.');
   if (!Array.isArray(request.messages) || !request.messages.length) return fail('invalid_response', 'The agent request has no messages.');
   const fetchImpl: FetchLike | undefined = deps.fetch ?? (globalThis.fetch as FetchLike | undefined);
   if (!fetchImpl) return fail('network_error', 'No fetch implementation available.');
@@ -236,6 +238,9 @@ export async function callAgentModel(
     const text = textContent(message.content).trim();
     const rawCalls = message.tool_calls;
     const toolCalls: AgentModelSuccess['toolCalls'] = [];
+    if (!toolsEnabled && Array.isArray(rawCalls) && rawCalls.length) {
+      return fail('invalid_response', 'The model attempted a tool call when a final answer was required.');
+    }
     if (rawCalls !== undefined && rawCalls !== null) {
       if (!Array.isArray(rawCalls) || rawCalls.length > AGENT_MODEL_LIMITS.maxToolCallsPerStep) {
         return fail('invalid_response', 'The selected model returned an unsupported tool request. No action was taken.');
