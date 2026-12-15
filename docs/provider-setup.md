@@ -35,7 +35,7 @@ The free Render plan uses an ephemeral filesystem. Daily bars are cached under
 restarts. For a stable production cache, attach a persistent disk or use a paid
 instance. Angel/Fyers have per-client rate limits; Stragy paces candle requests
 and a cold 50-symbol snapshot can take roughly 75 seconds with Angel. The
-blueprint therefore allows `MAX_JOB_MS=180000`.
+blueprint allows `MAX_JOB_MS=300000`; verified daily bars are mirrored to Postgres (`stragy_daily_cache`) so later scans and deploys are fast.
 
 ## Angel One SmartAPI
 
