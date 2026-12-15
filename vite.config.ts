@@ -58,7 +58,8 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks: {
-            charts: ['recharts'],
+            // Keep the shared schema validator separate; do not manual-chunk
+            // recharts because that hoists React into a large eager chart chunk.
             validation: ['zod'],
           },
         },
