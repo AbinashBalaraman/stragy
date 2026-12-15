@@ -157,7 +157,7 @@ export async function callAgentModel(
   const host = new URL(built.url).host;
   if (host !== 'openrouter.ai') return fail('not_configured', 'Endpoint is not allowlisted.');
   if (!(deps.budget ?? defaultAgentBudget).tryConsume(cfg.requestsPerHour)) {
-    return fail('budget_exceeded', 'AI request budget exhausted for this period.');
+    return fail('budget_exceeded', 'AI request budget exhausted for this hour. Please try again shortly.');
   }
 
   const controller = new AbortController();

@@ -35,7 +35,7 @@ export const AI_LIMITS = {
   maxOutputTokens: 4_000,
   maxRequestBodyBytes: 64 * 1024,
   maxResponseBytes: 256 * 1024,
-  defaultRequestsPerHour: 30,
+  defaultRequestsPerHour: 600,
   maxRequestsPerHour: 600,
 } as const;
 
@@ -354,7 +354,7 @@ export async function callProvider(cfg: AIRuntimeConfig, req: ProviderRequest, d
   const host = new URL(built.url).host;
   if (host !== PROVIDER_SPECS[cfg.provider].host) return fail('not_configured', 'Endpoint is not allowlisted.');
 
-  if (!(deps.budget ?? defaultBudget).tryConsume(cfg.requestsPerHour)) return fail('budget_exceeded', 'AI request budget exhausted for this period.');
+  if (!(deps.budget ?? defaultBudget).tryConsume(cfg.requestsPerHour)) return fail('budget_exceeded', 'AI request budget exhausted for this hour. Please try again shortly.');
 
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
