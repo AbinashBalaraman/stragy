@@ -424,7 +424,7 @@ export function AgentChatDock(props: Props) {
         state: workspaceState({ ...propsRef.current, strategy: snapshotStrategy(strategy) }),
       };
       const input = AgentChatRequestSchema.parse(request);
-      timeout = setTimeout(() => controller.abort(new DOMException('Chat deadline exceeded.', 'AbortError')), 180_000);
+      timeout = setTimeout(() => controller.abort(new DOMException('Chat deadline exceeded.', 'AbortError')), 240_000);
       const response = AgentChatResponseSchema.parse(await api('/api/v2/agent/chat', {
         method: 'POST', body: JSON.stringify(input),
       }, controller.signal));
