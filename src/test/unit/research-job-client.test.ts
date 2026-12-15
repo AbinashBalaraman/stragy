@@ -28,6 +28,15 @@ describe('bounded asynchronous research job client', () => {
     expect(fetchMock.mock.calls.slice(1).every(call => call[0] === '/api/v2/jobs/fixture-job')).toBe(true);
     expect(fetchMock.mock.calls.some(call => call[1]?.method === 'DELETE')).toBe(false);
   });
+  it('polls fast jobs quickly instead of sleeping two seconds between checks', async () => {
+    fetchMock.mockResolvedValueOnce(response(receipt, 202))
+      .mockResolvedValueOnce(response({ id: receipt.jobId, kind: 'scan', status: 'running' }))
+      .mockResolvedValueOnce(response(done('scan', scan())));
+    const promise = requestScan(input());
+    await vi.advanceTimersByTimeAsync(150);
+    expect((await promise).matched).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
   it('uses one v2 market snapshot job, not parallel legacy trends and movers waits', async () => {
     fetchMock.mockResolvedValueOnce(response(receipt, 202)).mockResolvedValueOnce(response(done('market', market())));
     expect((await requestMarketSnapshot({ universe: 'NIFTY_50' })).coverage.succeeded).toBe(0);

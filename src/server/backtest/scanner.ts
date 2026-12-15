@@ -4,6 +4,7 @@ import { StrategyAST, SymbolMeta } from '../../shared/strategy/types';
 import { filterSymbolsByUniverse, MarketUniverseType, UNIVERSE_OPTIONS } from '../data/symbols';
 import { getMarketSeries,recordRetryDeadline,loadMarketSeries,MarketSeries,LoadMarketOptions,MarketDataError } from '../data/marketSeries';
 import { resolveObservedUniverse, forEachMarketSymbol, type ObservedUniverse } from '../data/observedUniverse';
+import { prefetchDailyCaches } from '../data/dailyCache';
 import { getDataMode } from '../data/marketSeries';
 import { calculateAllIndicators, minimumResearchEntryBars } from './indicators';
 import { evaluateRuleSet } from './engine';
@@ -29,6 +30,8 @@ export async function scanUniverseAsync(strategy:StrategyAST,name='nifty50',o:Sc
  const r=initialize(name,symbols,o);
  if(shortlist)r.warnings=['Generated demo bars only, not observed prices. Coverage refers to the requested subset, not the whole exchange.'];
  if(membership){const {symbols:_,...metadata}=membership;r.membership=metadata;r.requested=membership.requested;r.warnings=[...membership.warnings,'Public delayed/end-of-day observations, not live streaming'];for(const missing of membership.unmapped){r.unavailable++;r.errors.push({symbolId:0,ticker:missing.ticker,code:'IDENTITY_UNVERIFIED',message:missing.reason});}}
+ const providerName=process.env.MARKET_PROVIDER;
+ if(real&&(providerName==='angel'||providerName==='fyers')&&symbols.length){try{await prefetchDailyCaches(providerName,symbols);}catch{/* optimization only; individual reads fail closed */}}
  await forEachMarketSymbol(symbols,async sym=>{r.attempted++;try{evaluate(sym,await loadMarketSeries(sym.id,o),strategy,r,requiredBars);}catch(e){error(sym,e,r);}});
  if(r.observationDates&&r.observationDates.earliest!==r.observationDates.latest)r.warnings.push('Latest observed dates vary across symbols: '+r.observationDates.earliest+' through '+r.observationDates.latest);r.scanned=r.attempted;r.status=r.succeeded===0?'unavailable':r.succeeded===r.requested?'complete':'partial';if(!r.succeeded)r.warnings.push('No usable datasets; zero matches does not establish that no symbols meet the rules');r.matches.sort((a,b)=>a.symbolId-b.symbolId);r.matches=r.matches.slice(r.offset,r.offset+r.limit);return r;
 }

@@ -4,7 +4,7 @@ import { DEFAULT_VISITOR_SCANNER_SCOPE, type VisitorScannerSelection,type Visito
 import { downloadRunEvidence } from './components/results/RunEvidence';
 import { runVisitorDownload, type VisitorAction } from './client/visitorActions';
 import { compareCompatibility, consolidateComparisonRuns } from './client/comparisonCompatibility';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { useInstruments } from './client/useInstruments';
 import { StrategyAST, BacktestResponse } from './shared/strategy/types';
 import { STRATEGY_TEMPLATES } from './shared/strategy/templates';
@@ -14,17 +14,22 @@ import { requestBacktest } from './client/api';
 import type { RunRequestOptions } from './client/api';
 import {checkWindow, defaultWindow} from './client/testWindow';
 import {RunShelf} from './components/layout/RunShelf';
-import { SettingsView } from './components/settings/SettingsView';
 import { AppShell, type AppView } from './components/layout/AppShell';
 import { SymbolSearchSelector } from './components/layout/SymbolSearchSelector';
 import { commitStrategyLibrary, getSavedStrategy, readStrategyLibrary } from './client/strategyLibrary';
-import { AiCopilotDock } from './components/chat/AiCopilotDock';
-import { AgentChatDock } from './components/chat/AgentChatDock';
 import { parseBacktestResult } from './shared/contracts/research';
 import { StrategyBuilder } from './components/strategy/StrategyBuilder';
-import { ResultsDashboard } from './components/results/ResultsDashboard';
 import { MarketScannerView } from './components/scanner/MarketScannerView';
-import { StrategyLibraryView } from './components/library/StrategyLibraryView';
+
+// Split secondary views and the chat docks (including chart OCR/recharts) out
+// of the initial bundle. They load on first visit and the chat stays mounted
+// once opened so its local conversation state survives tab switches.
+const SettingsView = lazy(() => import('./components/settings/SettingsView').then(module => ({ default: module.SettingsView })));
+const AiCopilotDock = lazy(() => import('./components/chat/AiCopilotDock').then(module => ({ default: module.AiCopilotDock })));
+const AgentChatDock = lazy(() => import('./components/chat/AgentChatDock').then(module => ({ default: module.AgentChatDock })));
+const ResultsDashboard = lazy(() => import('./components/results/ResultsDashboard').then(module => ({ default: module.ResultsDashboard })));
+const StrategyLibraryView = lazy(() => import('./components/library/StrategyLibraryView').then(module => ({ default: module.StrategyLibraryView })));
+const ViewLoading = ({ label }: { label: string }) => <div role="status" className="p-4 text-sm text-slate-400">{label}</div>;
 
 
 type RunSource = 'Builder' | 'Scanner' | 'Rerun' | 'Chat';
@@ -41,6 +46,7 @@ export default function App() {
   const [matrixDisplay,setMatrixDisplay]=useState<VisitorComparisonDisplayState>();
   const viewSerial=useRef(0);
   const [activeTab, setActiveTab] = useState<AppView>('builder');
+  const [chatMounted,setChatMounted] = useState(false);
   const {symbols, dataMode, status: instrumentStatus, retry} = useInstruments();
   const [initialWorkspace] = useState(() => loadWorkspaceState(() => localStorage, STRATEGY_TEMPLATES[0].strategy, { deferLegacyCommit: true }));
   const [strategy, setStrategy] = useState<StrategyAST>(initialWorkspace.strategy);
@@ -60,6 +66,7 @@ export default function App() {
     setAnalyticsView(undefined);
     setMatrixRequest(undefined);
     if (view === 'scanner') setScannerSelection(undefined);
+    if (view === 'chat') setChatMounted(true);
     setActiveTab(view);
   };
   const openScanner = (selection: VisitorScannerSelection) => {
@@ -409,7 +416,7 @@ export default function App() {
           selectRun(row);
         }
       }}/>}
-      onNewChat={() => { setMatrixRequest(undefined); setNewChat(n => n + 1); setActiveTab('chat'); setRunError(''); }}>
+      onNewChat={() => { setMatrixRequest(undefined); setNewChat(n => n + 1); setChatMounted(true); setActiveTab('chat'); setRunError(''); }}>
       {instrumentStatus === 'unavailable' && <div role="alert" className="instrument-warning">
         <span>Instrument list unavailable. You can still edit your strategy. No substitute was selected.</span>
         <button type="button" onClick={retry}>Retry instruments</button>
@@ -460,7 +467,8 @@ export default function App() {
               )}
             </div>
           )}
-          {(backtestResult || (!failed && !isLoading)) && <ResultsDashboard key={shelfSelection} draftName={strategy.name} draftTicker={symbols.find(s => s.id === currentSymbolId)?.ticker} onOpenBuilder={() => {
+          {(backtestResult || (!failed && !isLoading)) && <Suspense fallback={<ViewLoading label="Loading results…" />}>
+            <ResultsDashboard key={shelfSelection} draftName={strategy.name} draftTicker={symbols.find(s => s.id === currentSymbolId)?.ticker} onOpenBuilder={() => {
               navigate('builder');
               if(backtestResult) requestAnimationFrame(()=>{
                 const entry=document.querySelector<HTMLElement>('.draft-controls[data-step="entry"]');
@@ -471,7 +479,8 @@ export default function App() {
             comparisonRequest={matrixRequest} comparisonDisplay={matrixDisplay} onComparisonDisplay={setMatrixDisplay}
             visitorSelection={analyticsView} initialTab={resultTab} canRun={canRun} result={backtestResult} comparisonResults={comparisonResults}
             onReRun={rerun} onApplyStrategy={handleLoadStrategy} onUpdateComparisonList={setComparisonResults}
-            onSelectActiveResult={selectRun} isLoading={isLoading} />}
+            onSelectActiveResult={selectRun} isLoading={isLoading} />
+          </Suspense>}
         </div>
       )}
       {(activeTab === 'scanner' || (activeTab === 'chat' && pausedDraft === strategy && dataMode === 'demo')) && (
@@ -492,46 +501,54 @@ export default function App() {
       )}
       {activeTab === 'library' && (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <StrategyLibraryView onLoadStrategy={handleLoadStrategy} currentStrategy={strategy} />
+          <Suspense fallback={<ViewLoading label="Loading strategies…" />}>
+            <StrategyLibraryView onLoadStrategy={handleLoadStrategy} currentStrategy={strategy} />
+          </Suspense>
         </div>
       )}
       {activeTab === 'settings' && (
         <div className="min-h-0 flex-1 overflow-y-auto studio-settings">
-          <SettingsView />
+          <Suspense fallback={<ViewLoading label="Loading settings…" />}>
+            <SettingsView />
+          </Suspense>
         </div>
       )}
-      <div hidden={activeTab !== 'chat'} style={activeTab === 'chat' ? undefined : {display:'none'}}
-        className="flex min-h-0 flex-1 flex-col">
-        {agentReady ? (
-          <AgentChatDock
-            strategy={strategy} symbols={symbols} dataMode={dataMode}
-            lastResult={backtestResult} recentRuns={recent} newConversationSignal={newChat}
-            onApplyStrategy={input => { try { changeStrategy(snapshotStrategy(input)); return true; } catch { return false; } }}
-            onShowRun={showAgentRun}
-            onSaveStrategy={async (input, name) => saveToLibrary(name ? { ...snapshotStrategy(input), name } : snapshotStrategy(input))}
-            onVisitorAction={onAgentVisitorAction}
-            onNavigate={navigate}
-          />
-        ) : (
-          <AiCopilotDock
-            scannerScope={scannerScope} onOpenScanner={openScanner} scannerRow={scannerRow} onResetScanner={resetScanner}
-            onComparisonDraft={runId=>{
-              if (compactOrPending.current || failed || isLoading || !backtestResult) return;
-              const source=resolveVisitorComparison({baselineRunId:backtestResult.backtestId,requestId:++viewSerial.current,selection:{operation:'inspect',runId}},backtestResult,comparisonResults);
-              if (source.ok && source.target && source.target.symbol.id===source.target.strategy.universe.symbolId) return source.target;
-            }}
-            onVisitorAction={onVisitorAction} recentRuns={recent} onCompactBacktest={() => {compactOrPending.current=true;}}
-            variant="full" strategy={strategy} symbols={symbols} dataMode={dataMode} newConversationSignal={newChat}
-            onApplyVariation={input => { changeStrategy(snapshotStrategy(input)); return true; }}
-            onResearchBacktest={(input, asOf) => runSnapshot(input, 'Chat', asOf ? scannerBacktestOptions(asOf) : {})}
-            onOpenDetails={selectRun} onSaveStrategy={saveToLibrary} onCancelResearch={() => {
-              invalidateRun();
-              // A discarded chat review cannot be resumed from Analytics.
-              setFailed(previous => previous?.source === 'Chat' ? null : previous);
-            }}
-          />
-        )}
-      </div>
+      {chatMounted && (
+        <div hidden={activeTab !== 'chat'} style={activeTab === 'chat' ? undefined : {display:'none'}}
+          className="flex min-h-0 flex-1 flex-col">
+          <Suspense fallback={<ViewLoading label="Loading chat…" />}>
+            {agentReady ? (
+              <AgentChatDock
+                strategy={strategy} symbols={symbols} dataMode={dataMode}
+                lastResult={backtestResult} recentRuns={recent} newConversationSignal={newChat}
+                onApplyStrategy={input => { try { changeStrategy(snapshotStrategy(input)); return true; } catch { return false; } }}
+                onShowRun={showAgentRun}
+                onSaveStrategy={async (input, name) => saveToLibrary(name ? { ...snapshotStrategy(input), name } : snapshotStrategy(input))}
+                onVisitorAction={onAgentVisitorAction}
+                onNavigate={navigate}
+              />
+            ) : (
+              <AiCopilotDock
+                scannerScope={scannerScope} onOpenScanner={openScanner} scannerRow={scannerRow} onResetScanner={resetScanner}
+                onComparisonDraft={runId=>{
+                  if (compactOrPending.current || failed || isLoading || !backtestResult) return;
+                  const source=resolveVisitorComparison({baselineRunId:backtestResult.backtestId,requestId:++viewSerial.current,selection:{operation:'inspect',runId}},backtestResult,comparisonResults);
+                  if (source.ok && source.target && source.target.symbol.id===source.target.strategy.universe.symbolId) return source.target;
+                }}
+                onVisitorAction={onVisitorAction} recentRuns={recent} onCompactBacktest={() => {compactOrPending.current=true;}}
+                variant="full" strategy={strategy} symbols={symbols} dataMode={dataMode} newConversationSignal={newChat}
+                onApplyVariation={input => { changeStrategy(snapshotStrategy(input)); return true; }}
+                onResearchBacktest={(input, asOf) => runSnapshot(input, 'Chat', asOf ? scannerBacktestOptions(asOf) : {})}
+                onOpenDetails={selectRun} onSaveStrategy={saveToLibrary} onCancelResearch={() => {
+                  invalidateRun();
+                  // A discarded chat review cannot be resumed from Analytics.
+                  setFailed(previous => previous?.source === 'Chat' ? null : previous);
+                }}
+              />
+            )}
+          </Suspense>
+        </div>
+      )}
     </AppShell>
   );
 }

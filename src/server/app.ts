@@ -493,6 +493,17 @@ export async function createApp(deps: AppDependencies = {}) {
   app.use((req, res, next) => { if (/\.(?:cjs|map)$|(?:^|\/)\.env|(?:^|\/)server(?:\/|\.)/i.test(req.path)) return res.status(404).end(); next(); });
   app.use('/.stragy-fixture-lab-v1', (_req,res) => { res.status(404).end(); });
   if (deps.enableVite && config.NODE_ENV !== 'production') { const { createServer } = await import('vite'); const vite = await createServer({ server: { middlewareMode: true }, appType: 'spa' }); app.use(vite.middlewares); }
-  else if (config.NODE_ENV === 'production') { const client = path.join(process.cwd(), 'dist/client'); app.use(express.static(client, { dotfiles: 'deny', index: false })); app.get('*', (_req, res) => res.sendFile(path.join(client, 'index.html'))); }
+  else if (config.NODE_ENV === 'production') {
+    const client = path.join(process.cwd(), 'dist/client');
+    app.use(express.static(client, {
+      dotfiles: 'deny', index: false,
+      setHeaders(res, filePath) {
+        if (/[\\/]assets[\\/]/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        else if (filePath.endsWith('.woff2')) res.setHeader('Cache-Control', 'public, max-age=604800');
+        else if (/[\\/]chart-ocr[\\/]/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=86400');
+      },
+    }));
+    app.get('*', (_req, res) => { res.setHeader('Cache-Control', 'no-cache'); res.sendFile(path.join(client, 'index.html')); });
+  }
   return app;
 }

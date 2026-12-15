@@ -38,6 +38,14 @@ describe('market provider selection', () => {
     expect(cacheFresh(new Date(afterClose - 60_000).toISOString(), afterClose)).toBe(true);
   });
 
+  it('keeps Friday post-close bars through Monday morning and refreshes after Monday close', () => {
+    const fridayClose = Date.parse('2026-12-11T16:00:00+05:30');
+    const mondayMorning = Date.parse('2026-12-14T10:00:00+05:30');
+    const mondayAfterClose = Date.parse('2026-12-14T16:00:00+05:30');
+    expect(cacheFresh(new Date(fridayClose).toISOString(), mondayMorning)).toBe(true);
+    expect(cacheFresh(new Date(fridayClose).toISOString(), mondayAfterClose)).toBe(false);
+  });
+
   it('reports missing Fyers credentials without inventing a token', async () => {
     vi.stubEnv('FYERS_ACCESS_TOKEN', '');
     expect(getFyersStatus()).toMatchObject({ configured: false, tokenPresent: false, authStatus: 'NOT_CONFIGURED' });

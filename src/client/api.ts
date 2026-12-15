@@ -78,6 +78,7 @@ async function researchJob<T>(kind: 'backtest' | 'scan' | 'market', body: unknow
     const accepted = await json(routes[kind], { method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) }, body: JSON.stringify(body) });
     if (accepted.schemaVersion !== 2 || typeof accepted.jobId !== 'string' || !/^[A-Za-z0-9-]{1,100}$/.test(accepted.jobId) || !['queued', 'running', 'succeeded'].includes(String(accepted.status))) throw new ApiError('Invalid job receipt.', 'INVALID_RESPONSE');
     jobId = accepted.jobId;
+    let pollDelay = 150;
     for (;;) {
       const job = await json('/api/v2/jobs/' + encodeURIComponent(jobId));
       if (job.id !== jobId || job.kind !== kind) throw new ApiError('The response belongs to a different research job.', 'RESULT_IDENTITY_MISMATCH');
@@ -92,8 +93,10 @@ async function researchJob<T>(kind: 'backtest' | 'scan' | 'market', body: unknow
         throw new ApiError(error?.message ?? 'Research job did not complete.', error?.code ?? 'JOB_FAILED');
       }
       if (!['queued', 'running'].includes(String(job.status))) throw new ApiError('Invalid job status.', 'INVALID_RESPONSE');
-      // At most 30 polls/minute, leaving room for other bounded API activity.
-      await pause(2000, controller.signal);
+      // Poll fast for cached jobs (most settle in well under a second), then
+      // back off to 2s so long provider jobs stay within the API request budget.
+      await pause(pollDelay, controller.signal);
+      pollDelay = Math.min(2000, Math.round(pollDelay * 1.6));
     }
   } finally {
     clearTimeout(timer); signal?.removeEventListener('abort', relay); controller.abort();
