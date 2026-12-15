@@ -111,6 +111,25 @@ batch endpoint. Quotes are point-in-time broker snapshots, not streamed ticks
 and not historical bars, so they never replace candle history or backtest data.
 The existing daily candle cache remains in Postgres for repeated scans/backtests.
 
+### Broad NSE scans (`NSE` universe)
+
+The chat agent and scanner accept `universe: "NSE"` (and normalize
+`NSE_ALL` / `ALL_NSE` to `NSE`) for the configured NSE catalog (~2,051 tickers).
+Broad NSE history is read from a compact Postgres snapshot table
+`stragy_bhavcopy_snapshot` built from official NSE daily bhavcopy archives,
+because one request per symbol through Angel's paced history API would take
+over an hour. Recent published sessions are fetched from NSE archives and
+appended after a previous-close continuity check; symbols with historical
+basis gaps, missing mappings, or stale last bars are reported unavailable
+rather than silently mixed. The configured catalog's upstream symbols are
+mapped to current NSE tickers where a rename/name alias is unambiguous.
+
+Bhavcopy series are labelled `NSE_BHAVCOPY` / `NSE_BHAVCOPY_OVERLAY`, are
+approximately split/bonus-adjusted from observed price/volume signatures
+(not exchange-certified and not dividend-adjusted), and carry the NSE
+terms/redistribution warning. `NIFTY_50` continues to use the official NSE
+constituent CSV and the Angel SmartAPI daily cache.
+
 ## OpenCode Go
 
 OpenCode Go is an OpenAI-compatible provider at

@@ -9,7 +9,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { parseConfig, redact, type RuntimeConfig } from './config';
 import { sourceCommit } from './buildInfo';
-import { ALL_SYMBOLS, NSE_SYMBOLS, UNIVERSE_OPTIONS, filterSymbolsByUniverse, getSymbolById } from './data/symbols';
+import { ALL_SYMBOLS, NSE_SYMBOLS, UNIVERSE_OPTIONS, filterSymbolsByUniverse, getSymbolById, normalizeUniverseId } from './data/symbols';
 import { loadMarketSeries, getAvailableTradingDates, findNearestTradingDate, MarketDataError } from './data/realMarketData';
 import { calculateStockTrends, calculateMarketMovers, getSmartApiStatus, getSmartApiRateLimitsAndSpecs, getOptionChainData, getVolumeProfileAndVWAP, calculateGttBracketOrder, getBasisAndCalendarSpreads, isSmartApiConfigured } from './data/smartApi';
 import { scanUniverse } from './backtest/scanner';
@@ -211,7 +211,7 @@ export async function createApp(deps: AppDependencies = {}) {
     const deadline = Date.now() + config.MAX_JOB_MS + 5000;
     for (;;) { const job = deps.jobs?.get(id); if (!job) throw new ApiFailure(404, 'JOB_NOT_FOUND', 'Job expired.'); if (job.status === 'succeeded') return job.result; if (['failed','cancelled'].includes(job.status)) throw new ApiFailure(422, 'JOB_FAILED', 'Research job did not complete.', job.error); if (Date.now() > deadline) throw new ApiFailure(504, 'JOB_TIMEOUT', 'Research deadline exceeded.'); await new Promise(r => setTimeout(r, 30)); }
   }
-  function checkedUniverse(raw: string): string { const normalized = ({ NIFTY50: 'NIFTY_50', BANKNIFTY: 'BANK_NIFTY', INDICES: 'POPULAR_INDICES' } as Record<string,string>)[raw.toUpperCase()] ?? raw.toUpperCase(); if (!UNIVERSE_OPTIONS.some(u => u.id === normalized)) throw new ApiFailure(422, 'UNKNOWN_UNIVERSE', 'Unknown universe.'); return normalized; }
+  function checkedUniverse(raw: string): string { const normalized = normalizeUniverseId(raw); if (!UNIVERSE_OPTIONS.some(u => u.id === normalized)) throw new ApiFailure(422, 'UNKNOWN_UNIVERSE', 'Unknown universe. Valid IDs include NIFTY_50, NSE, BANK_NIFTY, NIFTY_IT and other listed baskets.'); return normalized; }
   const marketCache = new Map<string, {time:number;value:Promise<MarketSnapshot>}>();
   async function trendsFor(rawUniverse: string, date?: string): Promise<MarketSnapshot> {
     const universe = checkedUniverse(rawUniverse), key = universe + ':' + (date ?? 'latest');

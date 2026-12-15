@@ -41,6 +41,21 @@ export type MarketUniverseType =
   | 'BSE_SENSEX'
   | 'POPULAR_INDICES';
 
+const UNIVERSE_ALIASES: Record<string, string> = {
+  NIFTY50: 'NIFTY_50',
+  BANKNIFTY: 'BANK_NIFTY',
+  INDICES: 'POPULAR_INDICES',
+  NSE_ALL: 'NSE',
+  NSEALL: 'NSE',
+  ALL_NSE: 'NSE',
+  ALLNSE: 'NSE',
+};
+/** Normalize user/agent universe names; invalid names pass through for validation. */
+export function normalizeUniverseId(name: string): string {
+  const key = name.trim().toUpperCase();
+  return UNIVERSE_ALIASES[key] ?? key;
+}
+
 export interface UniverseOption {
   id: MarketUniverseType;
   label: string;

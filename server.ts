@@ -37,11 +37,16 @@ async function main() {
     // Health is never blocked.
     void (async () => {
       const cache = await import('./src/server/data/dailyCache');
-      if (process.env.DATABASE_URL?.trim()) await cache.ensureDailyCacheSchema().catch(() => undefined);
+      const bhavcopy = await import('./src/server/data/bhavcopySnapshot');
+      if (process.env.DATABASE_URL?.trim()) {
+        await cache.ensureDailyCacheSchema().catch(() => undefined);
+        await bhavcopy.ensureBhavcopySchema().catch(() => undefined);
+      }
       void import('./src/server/data/angelSymbols').then(module => module.warmAngelInstrumentMaster()).catch(() => undefined);
       const universeModule = await import('./src/server/data/observedUniverse');
       const universe = await universeModule.resolveObservedUniverse('NIFTY_50');
       await cache.prefetchDailyCaches('angel', universe.symbols);
+      void bhavcopy.loadBhavcopySnapshot().catch(() => undefined);
     })().catch(() => undefined);
   } else if (process.env.DATABASE_URL?.trim()) {
     void import('./src/server/data/dailyCache').then(module => module.ensureDailyCacheSchema()).catch(() => undefined);

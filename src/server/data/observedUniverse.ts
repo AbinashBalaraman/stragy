@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { SymbolMeta } from '../../shared/strategy/types';
-import { ALL_SYMBOLS, filterSymbolsByUniverse, UNIVERSE_OPTIONS, type MarketUniverseType } from './symbols';
+import { ALL_SYMBOLS, filterSymbolsByUniverse, normalizeUniverseId, UNIVERSE_OPTIONS, type MarketUniverseType } from './symbols';
 import { MarketDataError } from './marketSeries';
 import { boundedPublicText } from './yahooProvider';
 export const NIFTY50_CSV_URL='https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv';
@@ -42,11 +42,16 @@ async function writeUniverseCacheFile(value:ObservedUniverse):Promise<void>{
  try{const file=universeCacheFile('NIFTY_50');const temporary=`${file}.${process.pid}.${Date.now()}.tmp`;await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(temporary,JSON.stringify({version:UNIVERSE_CACHE_VERSION,data:value}),'utf8');await fs.rename(temporary,file);}catch{/* best-effort cross-process cache */}
 }
 export async function resolveObservedUniverse(name:string):Promise<ObservedUniverse> {
- const aliases:Record<string,string>={NIFTY50:'NIFTY_50',BANKNIFTY:'BANK_NIFTY',INDICES:'POPULAR_INDICES'};const id=aliases[name.toUpperCase()]||name.toUpperCase();
+ const id=normalizeUniverseId(name);
  if(!UNIVERSE_OPTIONS.some(x=>x.id===id))throw new MarketDataError('INVALID_UNIVERSE','Unknown universe');
+ if(id==='NSE'){
+  const symbols=filterSymbolsByUniverse('NSE').map(s=>({...s}));
+  if(symbols.length>2500)throw new MarketDataError('SCAN_BUDGET_EXCEEDED','Configured NSE universe exceeds the scan budget.');
+  return {symbols,requested:symbols.length,unmapped:[],source:'CONFIGURED_NSE_CATALOG+NSE_BHAVCOPY',observedAt:new Date().toISOString(),freshness:'configured-catalog with NSE bhavcopy history',warnings:['Configured NSE catalog membership is not official current exchange listing membership','Broad NSE history uses official NSE bhavcopy archives where mapped; symbols without history or with a corporate-action basis gap are reported unavailable']};
+ }
  if(id!=='NIFTY_50'){
-  if(!['ALL','NSE','BSE','POPULAR_INDICES'].includes(id))throw new MarketDataError('MEMBERSHIP_UNAVAILABLE','Verified current membership is available only for NIFTY_50; bundled index pools are illustrative');
-  const symbols=filterSymbolsByUniverse(id as MarketUniverseType).map(s=>({...s}));if(symbols.length>100)throw new MarketDataError('SCAN_BUDGET_EXCEEDED','Broad unverified catalog scans are unavailable. Select NIFTY_50 for the official observed 50-stock universe.');return {symbols,requested:symbols.length,unmapped:[],source:'BUNDLED_INSTRUMENT_CATALOG',observedAt:new Date().toISOString(),freshness:'unverified-catalog',warnings:['Catalog instruments are not verified current exchange listings or index membership']};
+  if(!['ALL','BSE','POPULAR_INDICES'].includes(id))throw new MarketDataError('MEMBERSHIP_UNAVAILABLE','Verified current membership is available only for NIFTY_50; bundled index pools are illustrative');
+  const symbols=filterSymbolsByUniverse(id as MarketUniverseType).map(s=>({...s}));if(symbols.length>100)throw new MarketDataError('SCAN_BUDGET_EXCEEDED','Broad unverified catalog scans are unavailable for '+id+'; choose NSE for the configured NSE catalog (NSE bhavcopy history) or NIFTY_50 for the official 50-stock feed.');return {symbols,requested:symbols.length,unmapped:[],source:'BUNDLED_INSTRUMENT_CATALOG',observedAt:new Date().toISOString(),freshness:'unverified-catalog',warnings:['Catalog instruments are not verified current exchange listings or index membership']};
  }
  if(cached&&Date.now()-Date.parse(cached.observedAt)<300000)return structuredClone(cached);
  if(!pending)pending=(async()=>{
