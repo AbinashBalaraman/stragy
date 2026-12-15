@@ -135,7 +135,10 @@ export function resolveAIConfig(env?: EnvLike): AIRuntimeConfig {
       ready: state === 'ready',
       keyPresent: Boolean(key),
       endpointHost: host,
-      timeoutMs, maxOutputTokens, requestsPerHour,
+      timeoutMs, maxOutputTokens,
+      // OpenRouter free pins have no app-side hourly request cap. The provider's
+      // own upstream limits still apply and are reported honestly if hit.
+      requestsPerHour: provider === 'openrouter' ? Number.MAX_SAFE_INTEGER : requestsPerHour,
       costPolicy: applied.AI_COST_POLICY === 'free-only' ? 'free-only' : 'operator-approved',
     };
     if (key && state === 'ready') Object.defineProperty(cfg, 'apiKey', { value: key, enumerable: false });
@@ -354,7 +357,9 @@ export async function callProvider(cfg: AIRuntimeConfig, req: ProviderRequest, d
   const host = new URL(built.url).host;
   if (host !== PROVIDER_SPECS[cfg.provider].host) return fail('not_configured', 'Endpoint is not allowlisted.');
 
-  if (!(deps.budget ?? defaultBudget).tryConsume(cfg.requestsPerHour)) return fail('budget_exceeded', 'AI request budget exhausted for this hour. Please try again shortly.');
+  if (cfg.provider !== 'openrouter' && !(deps.budget ?? defaultBudget).tryConsume(cfg.requestsPerHour)) {
+    return fail('budget_exceeded', 'AI request budget exhausted for this hour. Please try again shortly.');
+  }
 
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;

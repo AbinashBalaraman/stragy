@@ -132,6 +132,8 @@ The **Settings** tab (left navigation, under Saved strategies) changes the AI
 provider and model without a redeploy. It reads `/api/v2/ai/settings` and writes
 through the same route.
 
+OpenRouter chat has no app-side hourly request budget (`AI_MAX_REQUESTS_PER_HOUR` is ignored for OpenRouter); only OpenRouter's own upstream limits apply. Other providers keep the bounded local budget.
+
 In the chat itself there is no consent prompt and no passphrase. External AI is
 on for the workspace as soon as the operator has chosen a provider, and the
 screen rules, ticker, cutoff and the recent turns of the current chat are sent

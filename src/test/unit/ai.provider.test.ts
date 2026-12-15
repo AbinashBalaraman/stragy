@@ -112,6 +112,15 @@ describe('callProvider failure handling (single attempt, no fallback)', () => {
     expect(f.calls).toHaveLength(0);
   });
 
+  it('does not apply the app-side hourly request budget to OpenRouter', async () => {
+    const c = resolveAIConfig({ AI_PROVIDER: 'openrouter', OPENROUTER_API_KEY: SECRET_C, AI_MODEL: 'some-model', AI_MAX_REQUESTS_PER_HOUR: '1' });
+    const f = recordingFetch(() => fakeResponse({ body: openAIBody('{}') }));
+    const budget = createRequestBudget();
+    expect((await callProvider(c, req, { fetch: f, budget })).ok).toBe(true);
+    expect((await callProvider(c, req, { fetch: f, budget })).ok).toBe(true);
+    expect(f.calls).toHaveLength(2);
+  });
+
   it('enforces the request budget without calling fetch', async () => {
     const c = resolveAIConfig({ AI_PROVIDER: 'openai', OPENAI_API_KEY: SECRET_B, AI_MODEL: 'gpt-test', AI_MAX_REQUESTS_PER_HOUR: '1' });
     const f = recordingFetch(() => fakeResponse({ body: openAIBody('{}') }));

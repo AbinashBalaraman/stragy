@@ -1,4 +1,4 @@
-import { createRequestBudget, type AIRuntimeConfig, type FetchLike, type RequestBudget } from './provider';
+import type { AIRuntimeConfig, FetchLike, RequestBudget } from './provider';
 import { openRouterConsent } from './consent';
 import { OPENROUTER_MUSE_FREE, verifyOpenRouterFree } from './openRouterFree';
 
@@ -53,8 +53,6 @@ export interface AgentModelFailure {
   status?: number;
 }
 export type AgentModelResult = AgentModelSuccess | AgentModelFailure;
-
-const defaultAgentBudget = createRequestBudget();
 
 export interface AgentModelDeps {
   fetch?: FetchLike;
@@ -158,9 +156,6 @@ export async function callAgentModel(
   }
   const host = new URL(built.url).host;
   if (host !== 'openrouter.ai') return fail('not_configured', 'Endpoint is not allowlisted.');
-  if (!(deps.budget ?? defaultAgentBudget).tryConsume(cfg.requestsPerHour)) {
-    return fail('budget_exceeded', 'AI request budget exhausted for this hour. Please try again shortly.');
-  }
 
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
