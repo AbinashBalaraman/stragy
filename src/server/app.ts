@@ -50,6 +50,25 @@ export interface AppJobService { enqueue: (payload: ResearchPayload, key?: strin
 export interface AppDependencies { fixtureLab?: import('./data/fixtureLab').FixtureLab; config?: RuntimeConfig; enableVite?: boolean; jobs?: AppJobService; repository?: ResearchRepository; aiSettings?: AISettingsStore; agentThreads?: AgentThreadStore; }
 function parse<T>(schema: z.ZodType<T>, input: unknown): T { const r = schema.safeParse(input); if (!r.success) throw new ApiFailure(422, 'VALIDATION_FAILED', 'Input validation failed', r.error.issues.map(i => ({ path: i.path.join('.'), message: i.message }))); return r.data; }
 function executable(raw: unknown): StrategyAST { const r = validateStrategy(raw); if (!r.success || !r.data) throw new ApiFailure(422, 'INVALID_STRATEGY', 'Strategy is invalid or unsupported', r.errors); return r.data; }
+function parseQuoteSymbolIds(query: Request['query']): number[] {
+  const ids: number[] = [];
+  const read = (value: unknown) => Array.isArray(value) ? value.join(',') : value === undefined ? '' : String(value);
+  const idText = read(query.symbolIds);
+  for (const part of idText.split(',').map(v => v.trim()).filter(Boolean)) {
+    if (!/^\d{1,12}$/.test(part) || Number(part) <= 0) throw new ApiFailure(422, 'VALIDATION_FAILED', 'symbolIds must be comma-separated positive integers.');
+    ids.push(Number(part));
+  }
+  const tickerText = read(query.symbols);
+  for (const part of tickerText.split(',').map(v => v.trim()).filter(Boolean)) {
+    const symbol = ALL_SYMBOLS.find(row => row.ticker.toUpperCase() === part.toUpperCase());
+    if (!symbol) throw new ApiFailure(422, 'UNKNOWN_SYMBOL', 'Unknown catalog ticker: ' + part);
+    ids.push(symbol.id);
+  }
+  const unique = [...new Set(ids)];
+  if (!unique.length) throw new ApiFailure(422, 'SYMBOLS_REQUIRED', 'Provide symbols=RELIANCE,TCS or symbolIds=1,2 (1–50 symbols).');
+  if (unique.length > 50) throw new ApiFailure(422, 'TOO_MANY_SYMBOLS', 'At most 50 symbols can be quoted per request.');
+  return unique;
+}
 function tokenMatches(actual: string, expected: string): boolean { const a = Buffer.from(actual), b = Buffer.from(expected); return a.length === b.length && timingSafeEqual(a, b); }
 const wrap = (fn: (req: Request, res: Response) => unknown) => (req: Request, res: Response, next: NextFunction) => { Promise.resolve().then(() => fn(req, res)).catch(next); };
 
@@ -173,6 +192,18 @@ export async function createApp(deps: AppDependencies = {}) {
   app.get('/api/smartapi/status', wrap(async (_req, res) => res.json({ success: true, ...await getSmartApiStatus() })));
   app.get('/api/fyers/status', wrap(async (_req, res) => { const { getFyersStatus } = await import('./data/fyersClient'); res.json({ success: true, ...getFyersStatus() }); }));
   app.get('/api/smartapi/rate-limits', (_req, res) => res.json({ success: true, ...getSmartApiRateLimitsAndSpecs() }));
+  app.get('/api/market/quotes', wrap(async (req, res) => {
+    if (config.DATA_MODE !== 'real' || config.MARKET_PROVIDER !== 'angel' || !isSmartApiConfigured()) {
+      throw new ApiFailure(503, 'QUOTES_UNAVAILABLE', 'Live Angel One quotes require DATA_MODE=real, MARKET_PROVIDER=angel and configured Angel SmartAPI credentials. No candle scan or generated price was substituted.');
+    }
+    const ids = parseQuoteSymbolIds(req.query);
+    res.setHeader('Cache-Control', 'no-store');
+    const controller = new AbortController();
+    res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+    const { fetchAngelQuotesForSymbolIds } = await import('./data/angelQuotes');
+    const result = await fetchAngelQuotesForSymbolIds(ids, controller.signal);
+    res.json({ success: true, ...result, provider: 'angel', mode: 'real' });
+  }));
   app.get('/api/market/universes', (_req, res) => res.json({ success: true, universes: UNIVERSE_OPTIONS }));
   app.get('/api/market/dates', wrap(async (_req, res) => { await loadMarketSeries(NSE_SYMBOLS[0].id,{mode:config.DATA_MODE});const dates = getAvailableTradingDates(250); res.json({ success: true, count: dates.length, dates, mode: config.DATA_MODE, warning: 'Calendar sessions are not evidence of observed price availability for every symbol.' }); }));
   app.get('/api/market/calendar', wrap(async (req, res) => { const requested = parse(DateSchema, req.query.date); await loadMarketSeries(NSE_SYMBOLS[0].id,{mode:config.DATA_MODE});const dates = getAvailableTradingDates(250), resolved = findNearestTradingDate(requested); res.json({ success: true, totalSessions: dates.length, minDate: dates.at(-1)?.date, maxDate: dates[0]?.date, latestSessionDate: dates[0]?.date, latestSessionLabel: dates[0]?.fullLabel, requestedDate: requested ?? dates[0]?.date, ...resolved, tradingDates: dates }); }));
@@ -410,6 +441,20 @@ export async function createApp(deps: AppDependencies = {}) {
           if (config.NODE_ENV === 'test') return await scanUniverseAsync(payload.strategy, payload.universe, { asOf: payload.asOf, mode: payload.mode, limit: payload.limit });
           throw new ApiFailure(503, 'JOB_RUNNER_UNAVAILABLE', 'Scan worker unavailable.');
         },
+        ...(config.DATA_MODE === 'real' && config.MARKET_PROVIDER === 'angel' && isSmartApiConfigured()
+          ? {
+              executeQuotes: async ({ symbolIds }: { symbolIds: number[] }) => {
+                const { fetchAngelQuotesForSymbolIds } = await import('./data/angelQuotes');
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 25_000);
+                try {
+                  return await fetchAngelQuotesForSymbolIds(symbolIds, controller.signal);
+                } finally {
+                  clearTimeout(timer);
+                }
+              },
+            }
+          : {}),
         loadRun: (runId) => repository.getRun(runId),
         saveModel: async (model) => {
           const provider = aiSelection().provider;

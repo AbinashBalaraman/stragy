@@ -7,7 +7,7 @@ selected by `MARKET_PROVIDER`; there is no silent cross-provider fallback.
 |---|---|---|---|
 | Yahoo public chart | `yahoo` | None | Default. Free, delayed, and shared datacenter IPs are frequently HTTP 429. |
 | Angel One SmartAPI | `angel` | `ANGEL_*` or `SMARTAPI_*` | TOTP login, automatic daily session refresh. Best fit for a Render deployment. |
-| Fyers API v2 | `fyers` | `FYERS_ACCESS_TOKEN` | Daily OAuth access token; expires and must be refreshed. |
+| Fyers API v2 | `fyers` | `FYERS_ACCESS_TOKEN` | Fallback only; daily OAuth access token expires and must be refreshed. Not active in Render. |
 
 ## Render
 
@@ -82,6 +82,35 @@ public display/redistribution you intend. Stragy labels the source
 `ANGEL_SMARTAPI` and warns that adjustment is provider-observed, not
 exchange-certified.
 
+### Angel One SmartAPI limits and additional endpoints
+
+Verified from Angel One's live SmartAPI docs bundle on 2026-12-15
+(`https://smartapi.angelone.in/static/js/main.dc3982d9.js`; `/api/smartapi/rate-limits`
+returns the same metadata):
+
+| Endpoint | Limit | Stragy use |
+|---|---|---|
+| `historical/v1/getCandleData` | 2/sec, 40/min, 2,000/hr | Historical daily bars. `ONE_DAY` allows up to 2,000 days/request; Stragy requests 1,995 calendar days (~5.4 years) per symbol so the IST session bounds stay inside the cap. |
+| `market/v1/quote` | Table: 10/sec, 500/min, 5,000/hr. Quote page: 50 symbols/request at 1 request/sec. | Batch FULL quotes for 1–50 symbols: LTP, day OHLC, previous close, volume, OI, circuits, 52-week high/low and 5-level depth. Stragy uses 50-token batches paced at 1.1s. |
+| `order/v1/getLtpData` | 10/sec, 500/min, 5,000/hr | Single-symbol LTP; not used because the batch quote endpoint is more efficient. |
+| `marketData/v1/optionGreek` | 1/sec | Option Greeks (not wired into real mode). |
+| `order/v1/searchScrip` | 1/sec | Single-scrip lookup; Stragy uses the daily instrument master instead. |
+| SmartStream 2.0 WebSocket (`wss://smartapisocket.angelone.in/smart-stream`) | 3 concurrent connections per client code; 1,000 token-mode subscriptions per session | Documented LTP/Quote/SnapQuote streaming; not wired into Stragy (Render free instances sleep and Stragy is EOD research). |
+
+Other documented market-data APIs: historical OI for live F&O contracts
+(`historical/v1/getOIData`), top gainers/losers, PCR volume, OI buildup, and
+intraday long/short scrip multipliers (`marketData/v1/*`). Angel's historical
+intraday intervals support up to 30/60/100/200/400 days per request for
+1m/3m/5-10m/15-30m/1h respectively. None of these derivative/intraday endpoints
+are wired into Stragy real mode yet.
+
+Stragy's read-only quote poll is `GET /api/market/quotes?symbols=RELIANCE,TCS`
+or `?symbolIds=7,8` (1–50 catalog symbols, real mode + Angel only, no generated
+fallback). The research agent also has a `get_quotes` tool backed by the same
+batch endpoint. Quotes are point-in-time broker snapshots, not streamed ticks
+and not historical bars, so they never replace candle history or backtest data.
+The existing daily candle cache remains in Postgres for repeated scans/backtests.
+
 ## OpenCode Go
 
 OpenCode Go is an OpenAI-compatible provider at
@@ -120,6 +149,15 @@ invent prices or silently switch to Yahoo.
 `/api/fyers/status` reports whether a token/client ID is present without
 printing either. Fyers symbols are formed as `NSE:RELIANCE-EQ` (and
 `NSE:^NSEI` for indices).
+
+Fyers API v3 was researched as a fallback only and Stragy has not switched to
+it: Standard Data APIs allow 5 req/sec, 50 req/min and 5,000 req/day (Prime:
+10/sec, 500/min, 500,000/day), quotes allow 50 symbols/request on Standard
+(1,000 on Prime), Standard daily history covers the last 5 years (Prime 25+),
+and Data Socket allows 100 symbols (Prime 5,000). Fyers v3 access tokens still
+expire daily at 6:30 AM and require a browser OAuth auth code to mint; the
+existing Render environment has client ID/secret/redirect URI but no
+`FYERS_ACCESS_TOKEN`.
 
 ## Why Yahoo gets rate-limited
 

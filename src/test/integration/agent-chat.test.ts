@@ -235,4 +235,37 @@ describe('persistent research agent', () => {
     expect(response.body.provider.aiGenerated).toBe(false);
     expect(response.body.assistantMessage.text).toContain('could not complete');
   });
+
+  it('polls Angel quotes through get_quotes without running a scan or claiming historical bars', async () => {
+    const bodies: any[] = [];
+    const quoteCalls: number[][] = [];
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === OPENROUTER_CATALOG) return Response.json(catalog);
+      bodies.push(JSON.parse(String(init?.body)));
+      return bodies.length === 1
+        ? toolResponse('get_quotes', { symbols: ['RELIANCE', 7] })
+        : textResponse('RELIANCE is quoted at 2900.');
+    });
+    const response = await runAgentTurn({ clientId, message: 'What is the live price of RELIANCE?', state: state() }, {
+      env: { AI_PROVIDER: 'openrouter', AI_COST_POLICY: 'free-only', OPENROUTER_API_KEY: key, AI_MODEL: OPENROUTER_FREE_MODEL },
+      fetch: fetch as any, threads: new MemoryThreadStore(),
+      executeQuotes: async ({ symbolIds }) => {
+        quoteCalls.push(symbolIds);
+        return {
+          source: 'ANGEL_SMARTAPI', fetchedAt: '2026-12-15T12:00:00.000Z', requested: symbolIds.length, fetched: symbolIds.length,
+          quotes: symbolIds.map(id => ({
+            symbolId: id, ticker: 'RELIANCE', name: 'Reliance Industries', exchange: 'NSE', sector: 'Energy',
+            quote: { ltp: 2900, prevClose: 2880, percentChange: 0.69, exchTradeTime: '15-Dec-2026 15:29:59', exchFeedTime: '15-Dec-2026 15:29:59' },
+          })),
+          missing: [], warnings: ['Polled FULL quote snapshot from Angel One SmartAPI; not a streamed tick and not historical bars'],
+        };
+      },
+    });
+    expect(response.assistantMessage.toolTrace).toEqual([expect.objectContaining({ name: 'get_quotes', status: 'ok' })]);
+    expect(quoteCalls).toEqual([[7]]);
+    const toolMessage = bodies[1].messages.find((m: any) => m.role === 'tool' && m.name === 'get_quotes');
+    expect(toolMessage.content).toContain('2900');
+    expect(toolMessage.content).toContain('not historical bars');
+    expect(bodies[0].tools.map((tool: any) => tool.function.name)).toContain('get_quotes');
+  });
 });

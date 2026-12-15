@@ -25,7 +25,10 @@ const LOGIN_TIMEOUT_MS = 15_000;
 const CANDLE_SPACING_MS = 3_300;
 const RATE_LIMIT_RETRIES = 2;
 const RATE_LIMIT_RETRY_MS = 1_000;
-const HISTORY_DAYS = 900;
+// Angel SmartAPI allows up to 2,000 days per ONE_DAY candle request. Fetch
+// 1,995 calendar days so the 09:15..15:30 IST bounds stay inside the cap while
+// giving backtests ~5.4 years of history in the same single request per symbol.
+export const ANGEL_HISTORY_DAYS = 1_995;
 
 let nextCandleAt = 0;
 let paceQueue: Promise<unknown> = Promise.resolve();
@@ -128,7 +131,7 @@ async function fetchAngelCandles(instrument: AngelInstrument, signal: AbortSigna
     throw new MarketDataError('PROVIDER_AUTH_FAILED', 'Could not determine this server\'s public IP for Angel One SmartAPI. Set ANGEL_PUBLIC_IP.');
   }
   const to = Date.now();
-  const from = to - HISTORY_DAYS * 86_400_000;
+  const from = to - ANGEL_HISTORY_DAYS * 86_400_000;
   let lastRateLimit: { response: Response; payload: any; rawText: string } | undefined;
   for (let attempt = 0; attempt <= RATE_LIMIT_RETRIES; attempt++) {
     await pace(signal);

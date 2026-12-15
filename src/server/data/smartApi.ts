@@ -794,7 +794,53 @@ export function calculateMarketMovers(trends: StockTrendData[], universe: string
 /**
  * Returns Angel One SmartAPI Rate Limits, Quota specs, and Architectural capabilities
  */
-export function getSmartApiRateLimitsAndSpecs(){return{rateLimits:[],architectureInnovations:[],verified:false,capabilities:{streaming:false,orders:false,gttPreview:true,observedDerivatives:false},warnings:['Licensing, fees, entitlements and provider quotas unverified']};}
+export function getSmartApiRateLimitsAndSpecs() {
+  // Verified from the live Angel One SmartAPI developer docs bundle
+  // (https://smartapi.angelone.in/static/js/main.dc3982d9.js) on 2026-12-15.
+  // Only read-only market-data/auth APIs relevant to Stragy are listed; order
+  // endpoints are intentionally excluded because Stragy never places orders.
+  return {
+    rateLimits: [
+      { api: '/rest/auth/angelbroking/user/v1/loginByPassword', category: 'Authentication', perSecond: 1, perMinute: null, perHour: null },
+      { api: '/rest/auth/angelbroking/jwt/v1/generateTokens', category: 'Authentication', perSecond: 1, perMinute: null, perHour: 1000 },
+      { api: '/rest/secure/angelbroking/historical/v1/getCandleData', category: 'Historical candles', perSecond: 2, perMinute: 40, perHour: 2000 },
+      { api: '/rest/secure/angelbroking/market/v1/quote', category: 'Market quotes', perSecond: 10, perMinute: 500, perHour: 5000, maxSymbolsPerRequest: 50, documentedQuotePacing: '1 request/second for 50 symbols (quote docs page); rate table lists 10/second, 500/minute, 5000/hour. Stragy uses 1.1s spacing.' },
+      { api: '/rest/secure/angelbroking/order/v1/getLtpData', category: 'Single-symbol LTP', perSecond: 10, perMinute: 500, perHour: 5000 },
+      { api: '/rest/secure/angelbroking/order/v1/searchScrip', category: 'Instrument search', perSecond: 1, perMinute: null, perHour: null },
+      { api: '/rest/secure/angelbroking/marketData/v1/optionGreek', category: 'Option Greeks', perSecond: 1, perMinute: null, perHour: null },
+    ],
+    historicalMaxDays: {
+      ONE_MINUTE: 30, THREE_MINUTE: 60, FIVE_MINUTE: 100, TEN_MINUTE: 100,
+      FIFTEEN_MINUTE: 200, THIRTY_MINUTE: 200, ONE_HOUR: 400, ONE_DAY: 2000,
+    },
+    architectureInnovations: [
+      'Batch live quotes: LTP/OHLC/FULL modes, up to 50 symbols per request (FULL includes 5-level depth, OI, circuits, 52-week range and volume)',
+      'Historical candles: ONE_DAY up to 2,000 days per request; intraday 1m/3m/5m/10m/15m/30m/1h up to 30..400 days per request',
+      'SmartStream 2.0 WebSocket: up to 3 concurrent connections per client code and 1,000 token-mode subscriptions per session (LTP/Quote/SnapQuote)',
+      'Additional market-data endpoints: historical OI for live F&O contracts, Option Greeks, PCR, OI buildup, top gainers/losers and intraday multipliers',
+    ],
+    verified: true,
+    verifiedAt: '2026-12-15',
+    source: 'Angel One SmartAPI developer docs (live bundle main.dc3982d9.js)',
+    capabilities: {
+      streaming: false,
+      providerStreaming: true,
+      orders: false,
+      gttPreview: true,
+      observedDerivatives: false,
+      batchQuotes: true,
+      historicalDaily: true,
+      historicalIntraday: false,
+      historicalMaxDays: { ONE_DAY: 2000, ONE_HOUR: 400 },
+      quote: { endpoint: '/rest/secure/angelbroking/market/v1/quote/', modes: ['LTP', 'OHLC', 'FULL'], maxSymbolsPerRequest: 50, pacingMs: 1100 },
+      websocket: { url: 'wss://smartapisocket.angelone.in/smart-stream', maxConnectionsPerClient: 3, maxTokenModeSubscriptionsPerSession: 1000, modes: ['LTP', 'Quote', 'SnapQuote'], heartbeatSeconds: 30 },
+    },
+    warnings: [
+      'Licensing, redistribution and static-IP entitlements require confirmation with Angel One; Stragy remains research-only and never places orders',
+      'SmartStream WebSocket, historical intraday, historical OI, Option Greeks, PCR and OI buildup are documented by Angel One but not wired into Stragy real mode',
+    ],
+  };
+}
 export async function getSmartApiStatus(){const configured=isSmartApiConfigured();return{configured,connected:!!cachedSession,provider:'Angel One SmartAPI',streamState:'NOT_IMPLEMENTED',exchange:'NSE/BSE (India)',activeSymbolsTracked:0,latencyMs:null,authStatus:cachedSession?'CACHED_SESSION':'NOT_AUTHENTICATED',clientCode:'Not disclosed',mode:getDataMode(),message:'Status never authenticates. Streaming, licensing, fee schedules and entitlements unverified.'};}
 // ---------------------------------------------------------------------------
 // 1. OPTION CHAIN & DERIVATIVES GREEKS ENGINE (Black-Scholes & SmartAPI NFO)
