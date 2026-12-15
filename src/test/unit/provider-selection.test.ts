@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseConfig } from '../../server/config';
-import { cacheFresh } from '../../server/data/dailyCache';
+import { cacheChecksum, cacheFresh } from '../../server/data/dailyCache';
 import { providerKeyForTicker, staticAngelMapping } from '../../server/data/angelSymbols';
 import { getFyersStatus, toFyersSymbol } from '../../server/data/fyersClient';
 import { createFyersProvider } from '../../server/data/fyersProvider';
@@ -44,6 +44,13 @@ describe('market provider selection', () => {
     const mondayAfterClose = Date.parse('2026-12-14T16:00:00+05:30');
     expect(cacheFresh(new Date(fridayClose).toISOString(), mondayMorning)).toBe(true);
     expect(cacheFresh(new Date(fridayClose).toISOString(), mondayAfterClose)).toBe(false);
+  });
+
+  it('computes the daily-cache checksum independently of JSONB key order', () => {
+    const bars = [{ date: '2026-12-11', timestamp: 1797000000000, open: 100, high: 103, low: 99, close: 102, volume: 5000 }];
+    const reordered = bars.map(bar => ({ low: bar.low, date: bar.date, high: bar.high, open: bar.open, close: bar.close, volume: bar.volume, timestamp: bar.timestamp }));
+    expect(cacheChecksum(bars)).toBe(cacheChecksum(reordered));
+    expect(cacheChecksum(bars)).toMatch(/^[a-f0-9]{64}$/);
   });
 
   it('reports missing Fyers credentials without inventing a token', async () => {

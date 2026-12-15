@@ -15,6 +15,10 @@ async function main() {
   const fixtureLab = process.env.STRAGY_FIXTURE_LAB === '1'
     ? await (await import('./src/server/data/fixtureLab')).prepareFixtureLab(config) : undefined;
   const app = await createApp({ config, fixtureLab, enableVite: config.NODE_ENV === 'development', jobs, repository });
+  if (process.env.DATABASE_URL?.trim()) {
+    // One schema check on the web process; workers skip DDL on every job.
+    void import('./src/server/data/dailyCache').then(module => module.ensureDailyCacheSchema()).catch(() => undefined);
+  }
   const server = app.listen(config.PORT, config.HOST, () => console.log(JSON.stringify({ event: 'server_ready', port: config.PORT, host: config.HOST, dataMode: config.DATA_MODE, persistence: config.STORAGE_MODE, liveTrading: false })));
   if (config.DATA_MODE === 'real' && config.MARKET_PROVIDER === 'angel') {
     // Best-effort: the first scan should not pay the 40 MB instrument-master

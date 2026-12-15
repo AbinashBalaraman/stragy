@@ -45,25 +45,13 @@ let pgReady: Promise<import('pg').Pool | null> | null = null;
 async function postgresPool(): Promise<import('pg').Pool | null> {
   const connectionString = process.env.DATABASE_URL?.trim();
   if (!connectionString) return null;
+  if (pgPool) return pgPool;
   if (pgReady) return pgReady;
   pgReady = (async () => {
     try {
       const { Pool } = await import('pg');
       const needsSsl = !/^postgres(ql)?:\/\/[^@]*@(localhost|127\.0\.0\.1)/.test(connectionString);
       const pool = new Pool({ connectionString, max: 2, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 5_000, ...(needsSsl ? { ssl: { rejectUnauthorized: false } } : {}) });
-      const client = await pool.connect();
-      try {
-        await client.query(`CREATE TABLE IF NOT EXISTS ${TABLE} (
-          source text NOT NULL,
-          symbol_id integer NOT NULL,
-          ticker text NOT NULL,
-          data jsonb NOT NULL,
-          payload text,
-          updated_at timestamptz NOT NULL DEFAULT now(),
-          PRIMARY KEY (source, symbol_id)
-        )`);
-        await client.query(`ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS payload text`);
-      } finally { client.release(); }
       pgPool = pool;
       return pool;
     } catch {
@@ -71,6 +59,24 @@ async function postgresPool(): Promise<import('pg').Pool | null> {
     }
   })();
   return pgReady;
+}
+
+/**
+ * Create the cache table once on the server process. Workers only read/write
+ * existing rows, so they do not pay schema DDL round-trips on every job.
+ */
+export async function ensureDailyCacheSchema(): Promise<void> {
+  const pool = await postgresPool();
+  if (!pool) return;
+  await pool.query(`CREATE TABLE IF NOT EXISTS ${TABLE} (
+    source text NOT NULL,
+    symbol_id integer NOT NULL,
+    ticker text NOT NULL,
+    data jsonb NOT NULL,
+    payload text,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (source, symbol_id)
+  ); ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS payload text;`);
 }
 
 export async function closeDailyCache(): Promise<void> {
@@ -84,7 +90,11 @@ function validCached(value: unknown, source: string, ticker: string, now: number
   const cached = value as CachedDaily;
   if (cached?.version !== 1 || cached.source !== source || cached.ticker !== ticker) return undefined;
   if (!Array.isArray(cached.bars) || !cached.bars.length || !cached.evidence) return undefined;
-  if (cached.checksum !== checksum(cached.bars) || !cacheFresh(cached.fetchedAt, now)) return undefined;
+  // Current rows hash canonical field order; pre-migration rows hashed the
+  // JSONB key order. Accept either hash of these exact bars, never a mismatch.
+  const rawHash = createHash('sha256').update(JSON.stringify(cached.bars)).digest('hex');
+  if (cached.checksum !== checksum(cached.bars) && cached.checksum !== rawHash) return undefined;
+  if (!cacheFresh(cached.fetchedAt, now)) return undefined;
   return { bars: cached.bars, evidence: cached.evidence, fetchedAt: cached.fetchedAt };
 }
 
@@ -109,9 +119,18 @@ export function cacheFresh(fetchedAt: string, now = Date.now()): boolean {
   // weekend; a pre-close snapshot is invalidated once that day closes.
   return fetched >= lastCloseBoundary(now);
 }
-function checksum(bars: OHLCVBar[]): string {
-  return createHash('sha256').update(JSON.stringify(bars)).digest('hex');
+/**
+ * Hash the canonical bar field order, not object key insertion order. JSONB
+ * round-trips reorder keys; canonicalization keeps valid cached rows usable
+ * without weakening the integrity check or forcing a cold provider refetch.
+ */
+export function cacheChecksum(bars: OHLCVBar[]): string {
+  return createHash('sha256').update(JSON.stringify(bars.map(bar => ({
+    date: bar.date, timestamp: bar.timestamp, open: bar.open, high: bar.high,
+    low: bar.low, close: bar.close, volume: bar.volume,
+  })))).digest('hex');
 }
+const checksum = cacheChecksum;
 
 export async function readDailyCache(
   source: string,
@@ -242,9 +261,9 @@ export async function writeDailyCache(
     // 50-symbol Angel refetch. Best-effort: the file cache still works alone.
     await postgresPool().then(pool => pool?.query(
       `INSERT INTO ${TABLE} (source, symbol_id, ticker, data, payload, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, $4, now())
+       VALUES ($1, $2, $3, $4::jsonb, $5, now())
        ON CONFLICT (source, symbol_id) DO UPDATE SET ticker = EXCLUDED.ticker, data = EXCLUDED.data, payload = EXCLUDED.payload, updated_at = now()`,
-      [source, id, ticker, text],
+      [source, id, ticker, text, text],
     )).catch(() => undefined);
     const names = (await fs.readdir(directory)).filter(name => /^\d+\.json$/.test(name));
     if (names.length > MAX_FILES) {
