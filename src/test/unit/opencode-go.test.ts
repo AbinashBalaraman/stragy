@@ -21,7 +21,7 @@ describe('OpenCode Go provider', () => {
     expect(resolveAIConfig({ AI_PROVIDER: 'opencode-go' })).toMatchObject({ state: 'missing_key', model: 'muse-ember-1.1-free' });
     expect(resolveAIConfig({ ...env, AI_MODEL: 'Bad Model' }).state).toBe('invalid_model');
     expect(isOpenCodeGoFreeModel('muse-ember-1.1-free')).toBe(true);
-    expect(isOpenCodeGoFreeModel('subq-savant-1.4-free')).toBe(true);
+    expect(isOpenCodeGoFreeModel('subq-savant-1.4-free')).toBe(false);
     expect(isOpenCodeGoFreeModel('deepseek-v4.1-flash')).toBe(false);
     expect(OPENCODE_GO_FREE_PINS.every(pin => pin.vision)).toBe(true);
   });
@@ -53,12 +53,12 @@ describe('OpenCode Go provider', () => {
   it('accepts OpenCode Go free pins in settings and reports its pins and key source', async () => {
     vi.stubEnv('OPENCODE_API_KEY', 'fixture-opencode-go-key');
     const store = await AISettingsStore.open();
-    const saved = await store.save({ provider: 'opencode-go', model: 'subq-savant-1.4-free' }, env);
-    expect(saved).toMatchObject({ provider: 'opencode-go', model: 'subq-savant-1.4-free', ready: true });
+    const saved = await store.save({ provider: 'opencode-go', model: 'muse-ember-1.1-free' }, env);
+    expect(saved).toMatchObject({ provider: 'opencode-go', model: 'muse-ember-1.1-free', ready: true });
     expect(saved.keys.byProvider['opencode-go']).toBe('env');
     expect(saved.openCodeGoPins.map(pin => pin.id)).toContain('muse-ember-1.1-free');
     await expect(store.save({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' }, env)).rejects.toMatchObject({ code: 'MODEL_NOT_PINNED' });
-    expect(runtimeSettings.current).toMatchObject({ provider: 'opencode-go', model: 'subq-savant-1.4-free' });
+    expect(runtimeSettings.current).toMatchObject({ provider: 'opencode-go', model: 'muse-ember-1.1-free' });
   });
 
   it('does not apply the app-side hourly request budget to OpenCode Go', async () => {

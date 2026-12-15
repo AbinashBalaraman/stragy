@@ -6,8 +6,11 @@
  * /models catalog: https://opencode.ai/inference/go/openai/v1/models
  *
  * Only models proven zero-priced (cost.text.input/output price === 0) and
- * healthy are accepted under the free-only policy. The paid catalog remains
- * available when the operator explicitly chooses a non-free-only policy.
+ * working with tool-result conversation history are accepted under free-only.
+ * subq-savant-1.4-free is zero-priced but OpenCode Go's upstream rejects
+ * tool-result history with HTTP 400, so it is not exposed.
+ * The paid catalog remains available when the operator explicitly chooses a
+ * non-free-only policy.
  */
 export interface OpenCodeGoFreePin {
   id: string;
@@ -17,7 +20,6 @@ export interface OpenCodeGoFreePin {
 
 export const OPENCODE_GO_FREE_PINS: readonly OpenCodeGoFreePin[] = [
   { id: 'muse-ember-1.1-free', label: 'Muse Ember 1.1 (OpenCode Go)', vision: true },
-  { id: 'subq-savant-1.4-free', label: 'SubQ Savant 1.4 (OpenCode Go)', vision: true },
 ];
 
 export const OPENCODE_GO_DEFAULT_MODEL = 'muse-ember-1.1-free';

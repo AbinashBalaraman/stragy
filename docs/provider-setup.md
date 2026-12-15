@@ -92,10 +92,11 @@ OPENCODE_API_KEY=...
 
 The chat model picker lists each provider's approved zero-priced models in
 groups and can switch between OpenRouter and OpenCode Go without re-entering
-anything. Under `AI_COST_POLICY=free-only` only the verified zero-priced
-OpenCode Go models are accepted: `muse-ember-1.1-free` and
-`subq-savant-1.4-free` (both support tools and chart images). Paid OpenCode Go
-models are refused before any request.
+anything. Under `AI_COST_POLICY=free-only` only the verified zero-priced, tool-history
+compatible model is accepted: `muse-ember-1.1-free` (supports tools and chart
+images). Paid OpenCode Go models and `subq-savant-1.4-free` are refused before
+any request (the latter is zero-priced but its upstream rejects tool-result
+history with HTTP 400).
 
 ## Fyers API v2
 

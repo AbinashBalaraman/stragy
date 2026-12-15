@@ -58,6 +58,8 @@ describe('OpenCode Go in the research agent and picker', () => {
     expect(sent[0].headers['User-Agent']).toBe('stragy-research/2.0');
     expect(sent[0].headers['x-opencode-session']).toBe(first.body.threadId);
     expect(sent[0].body).toMatchObject({ model: 'muse-ember-1.1-free', reasoning_effort: 'minimal' });
+    expect(sent[0].body.messages[0].content).toContain('OpenCode Go');
+    expect(sent[0].body.messages[0].content).toContain('muse-ember-1.1-free');
 
     const second = await request(app).post('/api/v2/agent/chat').send({ clientId, threadId: first.body.threadId, message: 'Continue', state: state() });
     expect(second.status).toBe(200);
@@ -88,12 +90,12 @@ describe('OpenCode Go in the research agent and picker', () => {
         AI_PROVIDER: 'openrouter', AI_COST_POLICY: 'free-only',
       }),
     });
-    const switched = await request(app).put('/api/v2/ai/model').send({ provider: 'opencode-go', model: 'subq-savant-1.4-free' });
+    const switched = await request(app).put('/api/v2/ai/model').send({ provider: 'opencode-go', model: 'muse-ember-1.1-free' });
     expect(switched.status).toBe(200);
-    expect(switched.body).toMatchObject({ provider: 'opencode-go', model: 'subq-savant-1.4-free' });
+    expect(switched.body).toMatchObject({ provider: 'opencode-go', model: 'muse-ember-1.1-free' });
     const snapshot = await request(app).get('/api/v2/ai/settings');
-    expect(snapshot.body).toMatchObject({ provider: 'opencode-go', model: 'subq-savant-1.4-free', ready: true });
-    expect(snapshot.body.openCodeGoPins.map((pin: any) => pin.id)).toContain('subq-savant-1.4-free');
+    expect(snapshot.body).toMatchObject({ provider: 'opencode-go', model: 'muse-ember-1.1-free', ready: true });
+    expect(snapshot.body.openCodeGoPins.map((pin: any) => pin.id)).toContain('muse-ember-1.1-free');
     const rejected = await request(app).put('/api/v2/ai/model').send({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' });
     expect(rejected.status).toBe(422);
     expect(rejected.body.error.code).toBe('MODEL_NOT_PINNED');

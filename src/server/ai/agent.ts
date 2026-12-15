@@ -568,8 +568,9 @@ async function executeTool(name: string, rawArgs: string, context: ToolContext):
   }
 }
 
-function systemPrompt(state: AgentWorkspaceState, strategy: StrategyAST): string {
+function systemPrompt(state: AgentWorkspaceState, strategy: StrategyAST, active: { provider: string; providerLabel: string; model: string | null }): string {
   const workspace = {
+    activeAI: { provider: active.provider, providerLabel: active.providerLabel, model: active.model },
     view: state.view,
     dataMode: state.dataMode,
     ticker: state.ticker ?? strategy.universe.ticker ?? null,
@@ -587,6 +588,7 @@ function systemPrompt(state: AgentWorkspaceState, strategy: StrategyAST): string
   };
   return [
     "You are Stragy's research agent inside the Stragy app. You can converse across turns and act in the app using tools.",
+    `You are currently running on ${active.providerLabel} with model ${active.model ?? 'unknown'}. Use this when asked which provider or model you are.`,
     'The person is Abi or a Stragy user. Be direct, honest and concise. Never flatter or pretend to have done something you did not do.',
     '',
     'Capabilities and rules:',
@@ -678,7 +680,7 @@ export async function runAgentTurn(raw: unknown, deps: AgentRunDeps): Promise<Ag
   const persistedTools: StoredModelMessage[] = [];
 
   let workingMessages: AgentModelMessage[] = [
-    { role: 'system', content: systemPrompt(input.state, strategy) },
+    { role: 'system', content: systemPrompt(input.state, strategy, { provider: cfg.provider, providerLabel: cfg.provider === 'opencode-go' ? 'OpenCode Go' : 'OpenRouter', model: cfg.model }) },
     ...thread.modelHistory as AgentModelMessage[],
     input.image ? {
       role: 'user' as const,
