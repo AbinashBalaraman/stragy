@@ -455,7 +455,8 @@ export function AgentChatDock(props: Props) {
       }
       const updated = await refreshThreads();
       if (!updated.some(thread => thread.id === response.threadId)) setThreads(previous => [response.thread, ...previous]);
-      if (response.provider.aiGenerated === false && response.assistantMessage.warnings?.length) {
+      const hasToolOutcome = Boolean(response.assistantMessage.toolTrace?.length || response.assistantMessage.actions?.length);
+      if (response.provider.aiGenerated === false && response.assistantMessage.warnings?.length && !hasToolOutcome) {
         setError(response.assistantMessage.text);
       }
     } catch (caught) {

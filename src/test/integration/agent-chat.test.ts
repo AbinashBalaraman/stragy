@@ -156,6 +156,22 @@ describe('persistent research agent', () => {
   });
 
 
+
+  it('returns the loaded template strategy and reports completed tool steps honestly if the final model call is rate-limited', async () => {
+    const { app, requests } = await appWith([
+      () => toolResponse('load_template', { templateId: 'rsi_mean_reversion' }),
+      () => new Response(JSON.stringify({ error: { code: 429, message: 'rate limited' } }), { status: 429, headers: { 'content-type': 'application/json' } }),
+    ]);
+    const response = await request(app).post('/api/v2/agent/chat').send({ clientId, message: 'Load the RSI template', state: state() });
+    expect(response.status).toBe(200);
+    expect(response.body.assistantMessage.actions).toEqual([{ type: 'load_template', templateId: 'rsi_mean_reversion' }]);
+    expect(response.body.assistantMessage.text).toContain('tool steps below were completed');
+    expect(response.body.assistantMessage.text).not.toContain('Nothing was changed');
+    const toolMessage = requests[1].body.messages.find((m: any) => m.role === 'tool' && m.name === 'load_template');
+    expect(toolMessage.content).toContain('"strategy"');
+    expect(requests[1].body.messages[0].content).toContain('rsi_mean_reversion');
+  });
+
   it('asks once for a tools-disabled closing answer when the tool-step budget is used up', async () => {
     const bodies: any[] = [];
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {

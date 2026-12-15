@@ -18,9 +18,10 @@ import { serverPublicIp } from './publicIp';
 const CANDLE_ENDPOINT = 'https://apiconnect.angelbroking.com/rest/secure/angelbroking/historical/v1/getCandleData';
 const CANDLE_TIMEOUT_MS = 15_000;
 const LOGIN_TIMEOUT_MS = 15_000;
-// Angel documents 2 candle requests/second and 40/minute. Space them at 1.5s
+// Angel documents 2 candle requests/second and 40/minute; 1.5s sits exactly
+// on the 40/min ceiling and intermittent 403s appear there. Use 2s (~30/min)
 // and share the clock inside this worker; a second process must set its own.
-const CANDLE_SPACING_MS = 1_500;
+const CANDLE_SPACING_MS = 2_000;
 const HISTORY_DAYS = 900;
 
 let nextCandleAt = 0;
