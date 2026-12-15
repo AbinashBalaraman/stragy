@@ -18,11 +18,13 @@ import { serverPublicIp } from './publicIp';
 const CANDLE_ENDPOINT = 'https://apiconnect.angelbroking.com/rest/secure/angelbroking/historical/v1/getCandleData';
 const CANDLE_TIMEOUT_MS = 15_000;
 const LOGIN_TIMEOUT_MS = 15_000;
-// Angel's live candle endpoint throttled full scans even at 2s spacing
-// (~16-20 successful requests before 403 access-rate responses). Pace at
-// 3.2s (~18.75/min) to stay below the effective ceiling; share the clock
-// inside this worker, and cool down on any 403 rate-limit response.
-const CANDLE_SPACING_MS = 3_200;
+// Angel returns sporadic HTTP 403 "Access denied because of exceeding access
+// rate" even below the documented limits. Pace at 2.5s (~24/min), retry the
+// same symbol twice with a short backoff, and only enter the shared fail-fast
+// cooldown if those retries are exhausted.
+const CANDLE_SPACING_MS = 2_500;
+const RATE_LIMIT_RETRIES = 2;
+const RATE_LIMIT_RETRY_MS = 5_000;
 const HISTORY_DAYS = 900;
 
 let nextCandleAt = 0;
@@ -86,13 +88,20 @@ function timedSignal(signal: AbortSignal, timeoutMs: number): { signal: AbortSig
   };
 }
 
-function mapError(response: Response, payload: any, rawText = ''): never {
-  const message = typeof payload?.message === 'string' && payload.message
+function responseMessage(payload: any, rawText: string): string {
+  return typeof payload?.message === 'string' && payload.message
     ? payload.message
     : rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+}
+function isRateLimited(response: Response, payload: any, rawText: string): boolean {
+  return response.status === 429 || /exceed(?:ing)?\s+access\s+rate|rate\s+limit/i.test(responseMessage(payload, rawText));
+}
+
+function mapError(response: Response, payload: any, rawText = ''): never {
+  const message = responseMessage(payload, rawText);
   // Angel returns 403 "Access denied because of exceeding access rate" when the
   // per-client candle budget is exhausted. A 60s cooldown stops a cascade.
-  if (response.status === 429 || /exceed(?:ing)?\s+access\s+rate|rate\s+limit/i.test(message)) {
+  if (isRateLimited(response, payload, rawText)) {
     cooldownUntil = Math.max(cooldownUntil, Date.now() + 60_000);
     throw new MarketDataError('PROVIDER_RATE_LIMITED', 'Angel One is rate limiting candle requests. Try again shortly.', cooldownUntil);
   }
@@ -126,62 +135,75 @@ async function fetchAngelCandles(instrument: AngelInstrument, signal: AbortSigna
   }
   const to = Date.now();
   const from = to - HISTORY_DAYS * 86_400_000;
-  const timeout = timedSignal(signal, CANDLE_TIMEOUT_MS);
-  try {
-    const response = await fetch(CANDLE_ENDPOINT, {
-      method: 'POST',
-      signal: timeout.signal,
-      headers: {
-        Authorization: `Bearer ${session.jwtToken}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'X-UserType': 'USER',
-        'X-SourceID': 'WEB',
-        'X-ClientLocalIP': '192.168.1.1',
-        'X-ClientPublicIP': publicIp,
-        'X-MACAddress': 'fe80::1',
-        'X-PrivateKey': credentials.apiKey,
-      },
-      body: JSON.stringify({
-        exchange: instrument.exchange,
-        symboltoken: instrument.token,
-        interval: 'ONE_DAY',
-        fromdate: angelDate(from, '09:15'),
-        todate: angelDate(to, '15:30'),
-      }),
-    });
-    const rawText = await response.text();
-    let payload: any = null;
+  let lastRateLimit: { response: Response; payload: any; rawText: string } | undefined;
+  for (let attempt = 0; attempt <= RATE_LIMIT_RETRIES; attempt++) {
+    await pace(signal);
+    const timeout = timedSignal(signal, CANDLE_TIMEOUT_MS);
     try {
-      payload = rawText ? JSON.parse(rawText) : null;
-    } catch {
-      payload = null;
+      const response = await fetch(CANDLE_ENDPOINT, {
+        method: 'POST',
+        signal: timeout.signal,
+        headers: {
+          Authorization: `Bearer ${session.jwtToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-UserType': 'USER',
+          'X-SourceID': 'WEB',
+          'X-ClientLocalIP': '192.168.1.1',
+          'X-ClientPublicIP': publicIp,
+          'X-MACAddress': 'fe80::1',
+          'X-PrivateKey': credentials.apiKey,
+        },
+        body: JSON.stringify({
+          exchange: instrument.exchange,
+          symboltoken: instrument.token,
+          interval: 'ONE_DAY',
+          fromdate: angelDate(from, '09:15'),
+          todate: angelDate(to, '15:30'),
+        }),
+      });
+      const rawText = await response.text();
+      let payload: any = null;
+      try {
+        payload = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        payload = null;
+      }
+      if (isRateLimited(response, payload, rawText) && attempt < RATE_LIMIT_RETRIES) {
+        lastRateLimit = { response, payload, rawText };
+        timeout.dispose();
+        await sleep(RATE_LIMIT_RETRY_MS * (attempt + 1), signal);
+        continue;
+      }
+      if (!response.ok || !payload?.status || !Array.isArray(payload.data)) mapError(response, payload, rawText);
+      cooldownUntil = 0;
+      const today = istDate();
+      const includeToday = afterMarketClose();
+      const byDate = new Map<string, OHLCVBar>();
+      for (const row of payload.data as unknown[]) {
+        if (!Array.isArray(row) || row.length < 6) continue;
+        const timestamp = Date.parse(String(row[0]));
+        const date = String(row[0] ?? '').slice(0, 10);
+        if (!Number.isFinite(timestamp) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+        const [open, high, low, close, volume] = row.slice(1, 6).map(Number);
+        if (![open, high, low, close, volume].every(Number.isFinite)) continue;
+        if (date > today || (date === today && !includeToday)) continue;
+        byDate.set(date, { date, timestamp, open, high, low, close, volume });
+      }
+      const bars = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+      if (!bars.length) throw new MarketDataError('PROVIDER_UNAVAILABLE', 'Angel One returned no completed daily bars.');
+      return bars;
+    } catch (error) {
+      if (signal.aborted) throw new MarketDataError('PROVIDER_TIMEOUT', 'Angel request was cancelled');
+      if (error instanceof Error && error.name === 'AbortError') throw new MarketDataError('PROVIDER_TIMEOUT', 'Angel candle request timed out');
+      throw error;
+    } finally {
+      timeout.dispose();
     }
-    if (!response.ok || !payload?.status || !Array.isArray(payload.data)) mapError(response, payload, rawText);
-    cooldownUntil = 0;
-    const today = istDate();
-    const includeToday = afterMarketClose();
-    const byDate = new Map<string, OHLCVBar>();
-    for (const row of payload.data as unknown[]) {
-      if (!Array.isArray(row) || row.length < 6) continue;
-      const timestamp = Date.parse(String(row[0]));
-      const date = String(row[0] ?? '').slice(0, 10);
-      if (!Number.isFinite(timestamp) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-      const [open, high, low, close, volume] = row.slice(1, 6).map(Number);
-      if (![open, high, low, close, volume].every(Number.isFinite)) continue;
-      if (date > today || (date === today && !includeToday)) continue;
-      byDate.set(date, { date, timestamp, open, high, low, close, volume });
-    }
-    const bars = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
-    if (!bars.length) throw new MarketDataError('PROVIDER_UNAVAILABLE', 'Angel One returned no completed daily bars.');
-    return bars;
-  } catch (error) {
-    if (signal.aborted) throw new MarketDataError('PROVIDER_TIMEOUT', 'Angel request was cancelled');
-    if (error instanceof Error && error.name === 'AbortError') throw new MarketDataError('PROVIDER_TIMEOUT', 'Angel candle request timed out');
-    throw error;
-  } finally {
-    timeout.dispose();
   }
+  // All bounded retries were rate-limited: remember the cooldown and report it.
+  if (lastRateLimit) mapError(lastRateLimit.response, lastRateLimit.payload, lastRateLimit.rawText);
+  throw new MarketDataError('PROVIDER_RATE_LIMITED', 'Angel One is rate limiting candle requests. Try again shortly.', Date.now() + 60_000);
 }
 
 function evidence(instrument: AngelInstrument, bars: OHLCVBar[], cached: boolean): ProviderObservation['evidence'] {
@@ -214,7 +236,6 @@ export function createAngelProvider(): MarketProvider {
         return cachedEvidence({ ...cached, evidence: { ...cached.evidence, freshness: latest?.date === istDate() ? 'same-day-broker-close' : 'last-completed-session' } }, 'Served from the local Angel daily cache; zero broker candle requests were made.');
       }
       const instrument = await resolveAngelInstrument(symbol.ticker, { signal });
-      await pace(signal);
       const bars = await fetchAngelCandles(instrument, signal);
       const observation: ProviderObservation = {
         bars,
