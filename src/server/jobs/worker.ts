@@ -5,13 +5,19 @@ import { buildMarketSnapshot } from '../backtest/marketSnapshot';
 import { parseBacktestResult } from '../../shared/contracts/research';
 import { redact } from '../config';
 import { sourceCommit } from '../buildInfo';
+import { closeDailyCache } from '../data/dailyCache';
 import type { ResearchPayload } from './manager';
 async function main() {
   const payload = workerData as ResearchPayload;
   parentPort?.postMessage({ type: 'progress', stage: payload.kind ?? 'backtest' });
   if (payload.kind === 'scan') {
-    const result = await executeScanPayload(payload);
-    parentPort?.postMessage({ type:'result',result }); return;
+    try {
+      const result = await executeScanPayload(payload);
+      parentPort?.postMessage({ type:'result',result });
+    } finally {
+      await closeDailyCache();
+    }
+    return;
   }
   if (payload.kind === 'market') {
     const result = await buildMarketSnapshot(payload.universe, payload.asOf, payload.mode);

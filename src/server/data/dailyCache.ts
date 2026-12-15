@@ -28,6 +28,54 @@ interface CachedDaily {
 const MAX_AGE_MS = 18 * 60 * 60 * 1000;
 const MAX_BYTES = 2_000_000;
 const MAX_FILES = 200;
+const TABLE = 'stragy_daily_cache';
+
+let pgPool: import('pg').Pool | null = null;
+let pgReady: Promise<import('pg').Pool | null> | null = null;
+
+async function postgresPool(): Promise<import('pg').Pool | null> {
+  const connectionString = process.env.DATABASE_URL?.trim();
+  if (!connectionString) return null;
+  if (pgReady) return pgReady;
+  pgReady = (async () => {
+    try {
+      const { Pool } = await import('pg');
+      const needsSsl = !/^postgres(ql)?:\/\/[^@]*@(localhost|127\.0\.0\.1)/.test(connectionString);
+      const pool = new Pool({ connectionString, max: 2, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 5_000, ...(needsSsl ? { ssl: { rejectUnauthorized: false } } : {}) });
+      const client = await pool.connect();
+      try {
+        await client.query(`CREATE TABLE IF NOT EXISTS ${TABLE} (
+          source text NOT NULL,
+          symbol_id integer NOT NULL,
+          ticker text NOT NULL,
+          data jsonb NOT NULL,
+          updated_at timestamptz NOT NULL DEFAULT now(),
+          PRIMARY KEY (source, symbol_id)
+        )`);
+      } finally { client.release(); }
+      pgPool = pool;
+      return pool;
+    } catch {
+      return null;
+    }
+  })();
+  return pgReady;
+}
+
+export async function closeDailyCache(): Promise<void> {
+  const pool = pgPool;
+  pgPool = null;
+  pgReady = null;
+  if (pool) await pool.end().catch(() => undefined);
+}
+
+function validCached(value: unknown, source: string, ticker: string, now: number): ProviderObservation | undefined {
+  const cached = value as CachedDaily;
+  if (cached?.version !== 1 || cached.source !== source || cached.ticker !== ticker) return undefined;
+  if (!Array.isArray(cached.bars) || !cached.bars.length || !cached.evidence) return undefined;
+  if (cached.checksum !== checksum(cached.bars) || !cacheFresh(cached.fetchedAt, now)) return undefined;
+  return { bars: cached.bars, evidence: cached.evidence, fetchedAt: cached.fetchedAt };
+}
 
 function cacheRoot(source: string): string {
   return path.join(process.cwd(), '.cache', 'daily', source);
@@ -59,12 +107,29 @@ export async function readDailyCache(
   try {
     const file = path.join(cacheRoot(source), `${id}.json`);
     const stat = await fs.stat(file);
-    if (!stat.isFile() || stat.size > MAX_BYTES) return undefined;
-    const value = JSON.parse(await fs.readFile(file, 'utf8')) as CachedDaily;
-    if (value?.version !== 1 || value.source !== source || value.ticker !== ticker) return undefined;
-    if (!Array.isArray(value.bars) || !value.bars.length || !value.evidence) return undefined;
-    if (value.checksum !== checksum(value.bars) || !cacheFresh(value.fetchedAt, now)) return undefined;
-    return { bars: value.bars, evidence: value.evidence, fetchedAt: value.fetchedAt };
+    if (stat.isFile() && stat.size <= MAX_BYTES) {
+      const value = JSON.parse(await fs.readFile(file, 'utf8'));
+      const valid = validCached(value, source, ticker, now);
+      if (valid) return valid;
+    }
+  } catch { /* fall through to durable Postgres cache */ }
+  try {
+    const pool = await postgresPool();
+    if (!pool) return undefined;
+    const result = await pool.query(
+      `SELECT data FROM ${TABLE} WHERE source = $1 AND symbol_id = $2 AND ticker = $3`,
+      [source, id, ticker],
+    );
+    const value = result.rows[0]?.data;
+    if (!value) return undefined;
+    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+    const valid = validCached(parsed, source, ticker, now);
+    if (!valid) return undefined;
+    // Warm the local file cache after a durable hit for the rest of this instance.
+    const directory = cacheRoot(source);
+    await fs.mkdir(directory, { recursive: true }).catch(() => undefined);
+    await fs.writeFile(path.join(directory, `${id}.json`), JSON.stringify(parsed), 'utf8').catch(() => undefined);
+    return valid;
   } catch {
     return undefined;
   }
@@ -93,6 +158,14 @@ export async function writeDailyCache(
     if (Buffer.byteLength(text) > MAX_BYTES) return;
     await fs.writeFile(temporary, text, { flag: 'wx' });
     await fs.rename(temporary, path.join(directory, `${id}.json`));
+    // Mirror to Postgres so a Render restart/deploy does not force a cold
+    // 50-symbol Angel refetch. Best-effort: the file cache still works alone.
+    await postgresPool().then(pool => pool?.query(
+      `INSERT INTO ${TABLE} (source, symbol_id, ticker, data, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, now())
+       ON CONFLICT (source, symbol_id) DO UPDATE SET ticker = EXCLUDED.ticker, data = EXCLUDED.data, updated_at = now()`,
+      [source, id, ticker, text],
+    )).catch(() => undefined);
     const names = (await fs.readdir(directory)).filter(name => /^\d+\.json$/.test(name));
     if (names.length > MAX_FILES) {
       const entries = await Promise.all(names.map(async name => ({
