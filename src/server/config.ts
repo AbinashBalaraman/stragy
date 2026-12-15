@@ -20,7 +20,7 @@ const ConfigSchema = z.object({
   API_ACCESS_TOKEN: z.string().optional(),
   MAX_BODY_BYTES: z.coerce.number().int().min(1024).max(1_048_576).default(262_144),
   MAX_QUEUE: z.coerce.number().int().min(1).max(32).default(8),
-  MAX_JOB_MS: z.coerce.number().int().min(1000).max(240_000).default(30_000),
+  MAX_JOB_MS: z.coerce.number().int().min(1000).max(600_000).default(30_000),
   MAX_STORED_RUNS: z.coerce.number().int().min(1).max(100).default(20),
   STORAGE_MODE: z.enum(['ephemeral', 'local-file']).default('ephemeral'),
   STORAGE_PATH: z.string().optional(),

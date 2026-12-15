@@ -25,7 +25,7 @@ services:
       - key: AI_COST_POLICY
         value: free-only
       - key: MAX_JOB_MS
-        value: 240000
+        value: 300000
       - key: MAX_QUEUE
         value: 4
       - key: STORAGE_MODE
