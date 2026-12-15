@@ -204,14 +204,23 @@ export async function callAgentModel(
     }
     if (controller.signal.aborted) return fail('timeout', 'AI pricing verification timed out. No completion was requested.');
     let response: any;
-    try {
-      response = await fetchImpl(built.url, {
-        method: 'POST', headers: built.headers, body: built.body,
-        signal: controller.signal, redirect: 'error',
-      });
-    } catch (error: any) {
-      if (error?.name === 'AbortError') return fail('timeout', `AI request timed out after ${cfg.timeoutMs} ms.`);
-      return fail('network_error', 'Could not reach the AI provider.');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        response = await fetchImpl(built.url, {
+          method: 'POST', headers: built.headers, body: built.body,
+          signal: controller.signal, redirect: 'error',
+        });
+      } catch (error: any) {
+        if (error?.name === 'AbortError') return fail('timeout', `AI request timed out after ${cfg.timeoutMs} ms.`);
+        if (attempt === 0) { await new Promise(resolve => setTimeout(resolve, 1_200)); continue; }
+        return fail('network_error', 'Could not reach the AI provider.');
+      }
+      if (response && [502, 503, 504].includes(response.status) && attempt === 0) {
+        try { await response.body?.cancel?.(); } catch { /* best effort */ }
+        await new Promise(resolve => setTimeout(resolve, 1_200));
+        continue;
+      }
+      break;
     }
     if (!response || typeof response.status !== 'number' && response.ok === undefined) {
       return fail('invalid_response', 'Malformed provider response.');

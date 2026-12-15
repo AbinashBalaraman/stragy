@@ -18,13 +18,13 @@ import { serverPublicIp } from './publicIp';
 const CANDLE_ENDPOINT = 'https://apiconnect.angelbroking.com/rest/secure/angelbroking/historical/v1/getCandleData';
 const CANDLE_TIMEOUT_MS = 15_000;
 const LOGIN_TIMEOUT_MS = 15_000;
-// Angel returns sporadic HTTP 403 "Access denied because of exceeding access
-// rate" even below the documented limits. Pace at 2.5s (~24/min), retry the
+// Live QA showed ~24 successful candles then 403 when paced at 2.5s
+// (~24/min). Stay under the effective ceiling at 3.3s (~18/min), retry the
 // same symbol twice with a short backoff, and only enter the shared fail-fast
 // cooldown if those retries are exhausted.
-const CANDLE_SPACING_MS = 2_500;
+const CANDLE_SPACING_MS = 3_300;
 const RATE_LIMIT_RETRIES = 2;
-const RATE_LIMIT_RETRY_MS = 5_000;
+const RATE_LIMIT_RETRY_MS = 4_000;
 const HISTORY_DAYS = 900;
 
 let nextCandleAt = 0;
