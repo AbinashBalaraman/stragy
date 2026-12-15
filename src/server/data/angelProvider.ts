@@ -24,11 +24,10 @@ const LOGIN_TIMEOUT_MS = 15_000;
 // cooldown if those retries are exhausted.
 const CANDLE_SPACING_MS = 3_300;
 const RATE_LIMIT_RETRIES = 2;
-const RATE_LIMIT_RETRY_MS = 4_000;
+const RATE_LIMIT_RETRY_MS = 1_000;
 const HISTORY_DAYS = 900;
 
 let nextCandleAt = 0;
-let cooldownUntil = 0;
 let paceQueue: Promise<unknown> = Promise.resolve();
 
 function istDate(ms = Date.now()): string {
@@ -60,12 +59,8 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 async function pace(signal: AbortSignal): Promise<void> {
   const slot = paceQueue.then(async () => {
-    // A 403 rate-limit is shared across the client. Fail fast during the
-    // cooldown instead of waiting inside every symbol (which would let one
-    // throttled scan run past the job deadline) or hammering the broker.
-    if (cooldownUntil > Date.now()) {
-      throw new MarketDataError('PROVIDER_RATE_LIMITED', 'Angel One is rate limiting candle requests. Try again shortly.', cooldownUntil);
-    }
+    // Keep the shared candle cadence. A sporadic 403 is retried for the same
+    // symbol and must not put every later symbol into a fail-fast cooldown.
     const wait = Math.max(0, nextCandleAt - Date.now());
     if (wait) await sleep(wait, signal);
     nextCandleAt = Math.max(Date.now(), nextCandleAt) + CANDLE_SPACING_MS;
@@ -102,8 +97,7 @@ function mapError(response: Response, payload: any, rawText = ''): never {
   // Angel returns 403 "Access denied because of exceeding access rate" when the
   // per-client candle budget is exhausted. A 60s cooldown stops a cascade.
   if (isRateLimited(response, payload, rawText)) {
-    cooldownUntil = Math.max(cooldownUntil, Date.now() + 60_000);
-    throw new MarketDataError('PROVIDER_RATE_LIMITED', 'Angel One is rate limiting candle requests. Try again shortly.', cooldownUntil);
+    throw new MarketDataError('PROVIDER_RATE_LIMITED', 'Angel One is rate limiting candle requests. Try again shortly.', Date.now() + 60_000);
   }
   if (response.status === 401 || /invalid\s+(?:token|session)|auth(?:entication)?\s+failed|login\s+failed|api\s*key/i.test(message)) {
     throw new MarketDataError('PROVIDER_AUTH_FAILED', 'Angel One rejected the request. Check the SMARTAPI/ANGEL credentials and IP whitelist.');
@@ -176,7 +170,6 @@ async function fetchAngelCandles(instrument: AngelInstrument, signal: AbortSigna
         continue;
       }
       if (!response.ok || !payload?.status || !Array.isArray(payload.data)) mapError(response, payload, rawText);
-      cooldownUntil = 0;
       const today = istDate();
       const includeToday = afterMarketClose();
       const byDate = new Map<string, OHLCVBar>();
